@@ -1,6 +1,6 @@
 # JobSeeker
 
-JobSeeker is a local desktop application built with Rust and Tauri 2. Discover jobs, maintain your résumé, shortlist roles, review activity, and record submissions in SQLite. The desktop works independently of the optional matching and application worker.
+JobSeeker is a local desktop application built with Rust and Tauri 2. Find jobs, maintain your résumé, shortlist roles, review activity, and record submissions in SQLite. The desktop works independently of the optional matching and application worker.
 
 ## Run the desktop
 
