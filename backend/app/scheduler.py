@@ -29,6 +29,18 @@ def _load_crawl_settings(db) -> tuple[int, int]:
     return 5, 50
 
 
+def _native_schedule_enabled(db) -> bool:
+    """Whether the desktop app owns discovery scheduling (per persisted settings)."""
+    from app.system_settings import load_settings
+
+    try:
+        data = load_settings(db, create=False)
+        return bool(data.get("native_schedule", False))
+    except Exception as exc:
+        logger.warning("native_schedule settings load failed, assuming false: %s", exc)
+        return False
+
+
 def _companies_crawled_today(db) -> int:
     """Distinct companies with jobs discovered since local midnight."""
     from datetime import timedelta
@@ -57,17 +69,22 @@ async def crawl_loop(db_session_factory) -> None:
             db = db_session_factory()
             try:
                 interval_min, daily_cap = _load_crawl_settings(db)
-                crawled_today = _companies_crawled_today(db)
-                remaining = max(0, daily_cap - crawled_today)
-                if remaining == 0:
-                    logger.info("daily company cap reached (%d) — sweep skipped", daily_cap)
-                else:
-                    result = await run_crawler_sweep(db, company_limit=remaining)
+                if _native_schedule_enabled(db):
                     logger.info(
-                        "sweep done: new=%s dup=%s filtered=%s (companies used %d/%d)",
-                        result.get("sweepId"), result.get("new_jobs"),
-                        result.get("filtered"), min(remaining, daily_cap), daily_cap,
+                        "native_schedule enabled — desktop owns discovery; worker sweep skipped"
                     )
+                else:
+                    crawled_today = _companies_crawled_today(db)
+                    remaining = max(0, daily_cap - crawled_today)
+                    if remaining == 0:
+                        logger.info("daily company cap reached (%d) — sweep skipped", daily_cap)
+                    else:
+                        result = await run_crawler_sweep(db, company_limit=remaining)
+                        logger.info(
+                            "sweep done: new=%s dup=%s filtered=%s (companies used %d/%d)",
+                            result.get("sweepId"), result.get("new_jobs"),
+                            result.get("filtered"), min(remaining, daily_cap), daily_cap,
+                        )
             finally:
                 db.close()
             await asyncio.sleep(interval_min * 60)

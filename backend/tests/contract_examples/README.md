@@ -108,7 +108,7 @@ Codes: `validation_error` (422), `not_found`, `job_not_found`, `application_not_
 
 Pagination convention: `?page=1&page_size=50` → `{ "items": [...], "total": 412, "page": 1, "page_size": 50 }`.
 
-Canonical vocabularies used across these files (§2.3): job statuses `discovered | filtered_out | score_queued | scored | skipped | tailoring | ready_to_apply | applying | applied | failed | archived`; application statuses `QUEUED | STARTING | AUTOFILLING | PAUSED_FOR_REVIEW | SUBMITTED | FAILED | BLOCKED | CAPTCHA_BLOCKED | DISCARDED`; profile-QA `source` `DETERMINISTIC | USER_VERIFIED` (§7.1); run-time QA provenance in `qa_answers` `DETERMINISTIC | LLM_GENERATED | USER_OVERRIDE` plus the `UNRESOLVED` state; `fact_check_status` `PASSED | FAILED`.
+Canonical vocabularies used across these files (§2.3): job statuses `discovered | filtered_out | score_queued | scored | skipped | tailoring | ready_to_apply | applying | applied | failed | archived`; application statuses `QUEUED | STARTING | AUTOFILLING | PAUSED_FOR_REVIEW | SUBMITTED | FAILED | BLOCKED | CAPTCHA_BLOCKED | DISCARDED | CANCELLED`; profile-QA `source` `DETERMINISTIC | USER_VERIFIED` (§7.1); run-time QA provenance in `qa_answers` `DETERMINISTIC | LLM_GENERATED | USER_OVERRIDE` plus the `UNRESOLVED` state; `fact_check_status` `PASSED | FAILED`.
 
 ## Resolved spec ambiguities (§7 does not pin these shapes)
 

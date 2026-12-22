@@ -37,6 +37,58 @@ logger = logging.getLogger(__name__)
 
 # In-memory registry of approval events for paused applications
 _APPROVAL_EVENTS: dict[str, asyncio.Event] = {}
+# In-memory cancellation signals and active tasks keyed by application id.
+_CANCEL_EVENTS: dict[str, asyncio.Event] = {}
+_RUNNING_TASKS: dict[str, asyncio.Task[Any]] = {}
+
+
+class ApplicationCancelled(Exception):
+    """Raised internally when the user cancels a queued or active run."""
+
+
+def request_cancellation(application_id: str) -> bool:
+    """Signal a running application to cancel. Returns True if it was active."""
+    event = _CANCEL_EVENTS.get(application_id)
+    if event is None:
+        return False
+    # Do not wake an approval wait here: the engine cancels the adapter task
+    # directly so a paused review can never accidentally click Submit.
+    event.set()
+    return True
+
+
+def is_application_running(application_id: str) -> bool:
+    task = _RUNNING_TASKS.get(application_id)
+    return bool(task and not task.done())
+
+
+async def _await_or_cancel(awaitable: Any, cancel_event: asyncio.Event) -> Any:
+    """Await a coroutine unless the run is cancelled first."""
+    if cancel_event.is_set():
+        if asyncio.iscoroutine(awaitable):
+            awaitable.close()
+        raise ApplicationCancelled()
+    task = asyncio.ensure_future(awaitable)
+    cancel_wait = asyncio.ensure_future(cancel_event.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {task, cancel_wait}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if cancel_event.is_set() or cancel_wait in done:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+            raise ApplicationCancelled()
+        return await task
+    finally:
+        if not cancel_wait.done():
+            cancel_wait.cancel()
+            try:
+                await cancel_wait
+            except (asyncio.CancelledError, Exception):
+                pass
 
 
 def get_approval_event(application_id: str) -> asyncio.Event:
@@ -201,7 +253,11 @@ class ApplicationEngine:
         override_working_hours: bool = False,
         fast_mode: bool = False,
     ) -> ApplicationSubmissionResult:
-        """Run the end-to-end automation for an application."""
+        """Run the end-to-end automation for an application.
+
+        Autonomous submission is intentionally disabled for now: every run uses
+        assisted review and stops for human approval before submitting.
+        """
         app_record = self.db.query(Application).filter(Application.id == application_id).first()
         if not app_record:
             raise AppException(code="APPLICATION_NOT_FOUND", message="Application record not found", status_code=404)
@@ -239,6 +295,12 @@ class ApplicationEngine:
             self.db.commit()
             raise
 
+        cancel_event = asyncio.Event()
+        _CANCEL_EVENTS[application_id] = cancel_event
+        current_task = asyncio.current_task()
+        if current_task is not None:
+            _RUNNING_TASKS[application_id] = current_task
+
         start_time = datetime.now(timezone.utc)
         app_record.status = "STARTING"
         job.status = "applying"
@@ -254,11 +316,12 @@ class ApplicationEngine:
 
         browser_manager = get_browser_manager()
         page = None
+        hitl_task: asyncio.Task[Any] | None = None
         try:
-            page = await browser_manager.new_page()
+            page = await _await_or_cancel(browser_manager.new_page(), cancel_event)
             app_url = job.application_url or job.job_url or "http://localhost:8000/mock_ats/index.html"
             logger.info("ApplicationEngine: Navigating to %s", app_url)
-            await page.goto(app_url, timeout=30000)
+            await _await_or_cancel(page.goto(app_url, timeout=30000), cancel_event)
 
             app_record.status = "AUTOFILLING"
             self.db.commit()
@@ -271,23 +334,21 @@ class ApplicationEngine:
             })
 
             # Select adapter
-            html_content = await page.content()
+            html_content = await _await_or_cancel(page.content(), cancel_event)
             adapter = get_adapter_for_url(app_url, html_content)
             logger.info("Using adapter: %s for %s", adapter.platform_name, app_url)
 
-            # Autonomous Mode Gate (§7.2)
-            # Requires: non-LinkedIn ATS + score >= 95 + explicit opt-in + 100% deterministic QA
+            # Autonomous submission is disabled (coming soon). Always keep the
+            # human review gate even if a legacy queued row says AUTONOMOUS.
             effective_mode = "ASSISTED_REVIEW"
-            if (
-                app_record.submission_mode == "AUTONOMOUS"
-                and self._autonomous_opt_in()
-                and adapter.platform_name != "LINKEDIN"
-                and (job.match_score or 0) >= 95
-            ):
-                effective_mode = "AUTONOMOUS"
-                logger.info("Application %s qualified for AUTONOMOUS submission mode.", app_record.id)
-            else:
-                effective_mode = "ASSISTED_REVIEW"
+            if app_record.submission_mode != "ASSISTED_REVIEW":
+                logger.warning(
+                    "Application %s requested %s but autonomous submission is disabled; using ASSISTED_REVIEW.",
+                    app_record.id,
+                    app_record.submission_mode,
+                )
+                app_record.submission_mode = "ASSISTED_REVIEW"
+                self.db.commit()
 
             # Tailored resume path: use the job's latest tailored artifact (D1/D3)
             resume_path = None
@@ -308,18 +369,9 @@ class ApplicationEngine:
             if latest_resume is not None:
                 cover_letter_text = latest_resume.cover_letter_text
 
-            approval_event = get_approval_event(app_record.id) if effective_mode == "ASSISTED_REVIEW" else None
+            approval_event = get_approval_event(app_record.id)
 
-            # Callback for QA answering telemetry + autonomous safety check
             def on_qa(qa_data: dict[str, Any]) -> None:
-                nonlocal effective_mode, approval_event
-                # Autonomous mode requires 100% deterministic answers with 1.0 confidence
-                if effective_mode == "AUTONOMOUS":
-                    if qa_data.get("resolution_tier") != "DETERMINISTIC" or qa_data.get("confidence_score", 0.0) < 1.0:
-                        logger.warning("Downgrading to ASSISTED_REVIEW: non-deterministic QA answer encountered.")
-                        effective_mode = "ASSISTED_REVIEW"
-                        approval_event = get_approval_event(app_record.id)
-
                 asyncio.create_task(
                     telemetry_hub.broadcast({
                         "event": "QA_ANSWERED",
@@ -331,17 +383,16 @@ class ApplicationEngine:
                     })
                 )
 
-            # If Assisted Review, prepare HITL notification task when review step is reached
-            if effective_mode == "ASSISTED_REVIEW":
-                async def notify_hitl_pause() -> None:
-                    # Polling page to see if review step is reached
-                    for _ in range(60):
+            async def notify_hitl_pause() -> None:
+                try:
+                    for _ in range(120):
                         await asyncio.sleep(0.5)
-                        if effective_mode != "ASSISTED_REVIEW":
+                        if cancel_event.is_set():
                             return
-                        if await page.locator("#step-review, .review-step, [data-test='step-review']").count() > 0:
-                            app_record.status = "PAUSED_FOR_REVIEW"
-                            self.db.commit()
+                        if await page.locator("#step-review, .review-step, [data-test='step-review'], [data-testid='review-step']").count() > 0:
+                            if app_record.status == "AUTOFILLING":
+                                app_record.status = "PAUSED_FOR_REVIEW"
+                                self.db.commit()
                             await telemetry_hub.broadcast({
                                 "event": "APPLICATION_STATUS_CHANGED",
                                 "application_id": app_record.id,
@@ -357,18 +408,44 @@ class ApplicationEngine:
                                 "title": job.title,
                             })
                             break
-                asyncio.create_task(notify_hitl_pause())
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:
+                    logger.debug("HITL review watcher stopped: %s", exc)
 
-            result = await adapter.fill_and_submit(
-                page=page,
-                profile=profile_out,
-                resume_pdf_path=resume_path,
-                cover_letter=cover_letter_text,
-                submission_mode=effective_mode,
-                approval_event=approval_event,
-                on_qa_answered=on_qa,
-                fast_mode=fast_mode,
+            hitl_task = asyncio.create_task(notify_hitl_pause())
+
+            result = await _await_or_cancel(
+                adapter.fill_and_submit(
+                    page=page,
+                    profile=profile_out,
+                    resume_pdf_path=resume_path,
+                    cover_letter=cover_letter_text,
+                    submission_mode=effective_mode,
+                    approval_event=approval_event,
+                    on_qa_answered=on_qa,
+                    fast_mode=fast_mode,
+                ),
+                cancel_event,
             )
+
+            if cancel_event.is_set():
+                raise ApplicationCancelled()
+
+            # Defense in depth: never report SUBMITTED without real evidence.
+            if result.status == "SUBMITTED" and not (result.confirmation_receipt or "").strip():
+                logger.error(
+                    "Application %s reported SUBMITTED without confirmation evidence; pausing for review.",
+                    app_record.id,
+                )
+                result = ApplicationSubmissionResult(
+                    status="PAUSED_FOR_REVIEW",
+                    confirmation_receipt=None,
+                    screenshot_path=result.screenshot_path,
+                    failure_stage="FINAL_SUBMIT",
+                    failure_reason="Submission reported without real confirmation evidence.",
+                    qa_audit_records=result.qa_audit_records,
+                )
 
             # Update DB with result
             end_time = datetime.now(timezone.utc)
@@ -411,11 +488,39 @@ class ApplicationEngine:
 
             return result
 
+        except ApplicationCancelled:
+            logger.info("Application %s cancelled by user.", application_id)
+            self._finish_cancelled(app_record, job, start_time)
+            await telemetry_hub.broadcast({
+                "event": "APPLICATION_STATUS_CHANGED",
+                "application_id": app_record.id,
+                "job_id": job.id,
+                "status": "CANCELLED",
+                "stage": "CANCELLED",
+            })
+            return ApplicationSubmissionResult(
+                status="CANCELLED",
+                failure_stage="CANCELLED",
+                failure_reason="Cancelled by user",
+            )
+        except asyncio.CancelledError:
+            logger.info("Application %s task cancelled.", application_id)
+            self._finish_cancelled(app_record, job, start_time)
+            raise
         except Exception as e:
+            if cancel_event.is_set():
+                logger.info("Application %s cancelled during cleanup: %s", application_id, e)
+                self._finish_cancelled(app_record, job, start_time)
+                return ApplicationSubmissionResult(
+                    status="CANCELLED",
+                    failure_stage="CANCELLED",
+                    failure_reason="Cancelled by user",
+                )
             logger.error("Application execution crashed: %s", e)
             app_record.status = "FAILED"
             app_record.failure_stage = "FINAL_SUBMIT"
             app_record.failure_reason = str(e)
+            app_record.completed_at = datetime.now(timezone.utc)
             job.status = "failed"
             self.db.commit()
             return ApplicationSubmissionResult(
@@ -424,8 +529,29 @@ class ApplicationEngine:
                 failure_reason=str(e),
             )
         finally:
+            if hitl_task is not None:
+                hitl_task.cancel()
+                try:
+                    await hitl_task
+                except (asyncio.CancelledError, Exception):
+                    pass
             if page:
                 try:
                     await page.close()
                 except Exception:
                     pass
+            _CANCEL_EVENTS.pop(application_id, None)
+            _RUNNING_TASKS.pop(application_id, None)
+            _APPROVAL_EVENTS.pop(application_id, None)
+
+    def _finish_cancelled(self, app_record: Application, job: Job, start_time: datetime) -> None:
+        now = datetime.now(timezone.utc)
+        app_record.status = "CANCELLED"
+        app_record.completed_at = now
+        app_record.duration_seconds = int((now - start_time).total_seconds())
+        app_record.failure_stage = "CANCELLED"
+        app_record.failure_reason = "Cancelled by user"
+        app_record.confirmation_receipt = None
+        if job.status == "applying":
+            job.status = "ready_to_apply"
+        self.db.commit()

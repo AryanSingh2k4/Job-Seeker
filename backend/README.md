@@ -81,18 +81,19 @@ Output starts with:
 AUTOJOB_READY {"port": 54321, "token": "...", "pid": 12345, "version": "2.0.1"}
 ```
 
-To connect the Rust desktop manually, set `AUTOJOB_PORT` and `AUTOJOB_TOKEN` in the desktop process environment to the worker's port and token. Or let the desktop spawn the worker by setting `AUTOJOB_WORKER_PATH` to the built `autojob-core` executable (or placing it beside the desktop executable). The desktop reads `AUTOJOB_READY` itself; `AUTOJOB_DISABLE_WORKER=1` turns auto-spawn off.
+To connect the Rust desktop manually, set `AUTOJOB_PORT` and `AUTOJOB_TOKEN` in the desktop process environment to the worker's port and token. Or let the desktop spawn the worker by setting `AUTOJOB_WORKER_PATH` to the built `autojob-core` executable (or placing it beside the desktop executable or in the installed app's `bin/` resource directory, where the Windows installer puts the bundled worker). The desktop reads `AUTOJOB_READY` itself; `AUTOJOB_DISABLE_WORKER=1` turns auto-spawn off.
 
-Settings saved in the desktop (`system_settings` row) are shared with the worker: submission mode and opt-ins, daily caps, working hours, cooldown, and LLM provider, model names, and monthly budget. Provider API keys remain in the worker's OS keyring (or environment); optional LLM spend is tracked against the persisted monthly budget.
+Settings saved in the desktop (`system_settings` row) are shared with the worker: assisted-only submission (autonomous is disabled/coming soon), LinkedIn opt-in, daily caps, working hours, cooldown, and LLM provider, model names, and monthly budget. Provider API keys remain in the worker's OS keyring (or environment); optional LLM spend is tracked against the persisted monthly budget.
 
 ## Building the worker binary
 
 ```bash
 cd backend
+uv sync --group dev
 uv run pyinstaller packaging/autojob-core.spec --noconfirm
 ```
 
-The executable is generated under `backend/dist/autojob-core/`.
+The one-folder output is generated under `backend/dist/autojob-core/` (`autojob-core.exe` with its `_internal/` folder). From the repository root, `scripts/package.ps1` builds this worker, stages it under `desktop/src-tauri/resources/worker/`, and bundles it into the Windows NSIS installer under `bin/` so the installed desktop can auto-spawn it. The installer does not bundle Playwright Chromium; install it separately (`cd backend; uv run playwright install chromium`) for browser automation. CI (`.github/workflows/ci.yml`) runs these checks, builds the bundled installer, uploads it as an artifact, and attaches it to GitHub Releases for `v*` tags.
 
 ## Tests
 
@@ -100,6 +101,8 @@ The executable is generated under `backend/dist/autojob-core/`.
 cd backend
 uv run pytest tests -v
 ```
+
+Advanced matching runs in the background for Rust-discovered jobs and can be triggered per job via `POST /api/v1/matcher/score/{job_id}`. Submissions require real ATS confirmation evidence; no hardcoded receipts are generated. `POST /api/v1/applications/abort/{id}` cancels active runs and closes only the application page.
 
 Tests run offline against recorded and synthetic fixtures:
 - `test_adapter_fixtures.py` — fixture integrity and offline assertions

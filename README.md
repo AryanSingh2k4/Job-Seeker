@@ -6,7 +6,7 @@ JobSeeker is a local desktop application built with **Rust + Tauri 2**. Discover
 
 - Stable Rust (MSVC toolchain on Windows, plus Visual Studio C++ build tools, Windows SDK, and WebView2)
 - Linux builds need WebKitGTK 4.1 and GTK development libraries
-- Optional worker: Python 3.12+ and `uv`
+- Optional worker development and packaging: Python 3.12+ and `uv` (the Windows installer bundles the worker; end users do not need Python)
 
 ## Run the desktop
 
@@ -23,7 +23,7 @@ cargo test --locked --workspace
 cargo build --locked --release -p jobseeker
 ```
 
-For a Windows NSIS installer, install the Tauri 2 CLI (`cargo install tauri-cli --version "^2" --locked`) and run `scripts/package.ps1`. See [desktop guide](docs/NATIVE.md) for data locations, database migration, and worker setup.
+For a Windows NSIS installer, install the Tauri 2 CLI (`cargo install tauri-cli --version "^2" --locked`) and run `scripts/package.ps1`. The script runs workspace tests, builds the Python worker with PyInstaller (`cd backend; uv run pyinstaller packaging/autojob-core.spec --noconfirm`), stages the one-folder output (`autojob-core.exe` plus `_internal/`) in `desktop/src-tauri/resources/worker/`, and bundles it into the installer under `bin/`. Use `-SkipTests` to skip the workspace tests or `-SkipWorker` to bundle whatever worker is already staged; `-NoBundle` builds only the release executable. See [desktop guide](docs/NATIVE.md) for data locations, database migration, and worker setup.
 
 ## Repository map
 
@@ -38,9 +38,9 @@ For a Windows NSIS installer, install the Tauri 2 CLI (`cargo install tauri-cli 
 
 ## Optional Python worker
 
-The desktop works standalone for discovery, local keyword scoring and triage, profile management, shortlisting, manual application tracking (with daily caps enforced), CSV export, and backups. Settings edits submission mode, autonomous and LinkedIn opt-ins (with the typed LinkedIn acknowledgment), daily caps, working hours, cooldown, boards, and LLM provider/model/budget.
+The desktop works standalone for discovery, local keyword scoring and triage, profile management, shortlisting, manual application tracking (with daily caps enforced), CSV export, and backups. Settings edits the LinkedIn opt-in (with typed acknowledgment), daily caps, working hours, cooldown, boards, and LLM provider/model/budget. Submission is assisted-only: autonomous mode is shown as coming soon and disabled. The optional worker automatically advanced-matches Rust-discovered jobs in the background and a Re-score with worker action is available on each job.
 
-For tailored résumés, worker matching, and assisted form filling, either set `AUTOJOB_PORT` and `AUTOJOB_TOKEN` to an already-running worker, or point `AUTOJOB_WORKER_PATH` at the `autojob-core` sidecar (or place it beside the desktop executable or in the app resource directory). When an executable is present the desktop spawns it with `--port 0` and `--parent-pid`, reads the `AUTOJOB_READY` handshake in the background, and stops it on exit; set `AUTOJOB_DISABLE_WORKER=1` to disable auto-spawn. See [backend/README.md](backend/README.md) and [docs/NATIVE.md](docs/NATIVE.md).
+The Windows installer bundles the optional worker as a one-folder PyInstaller build (`bin/autojob-core.exe` with its `_internal/` folder under the installed app's resource directory), and the desktop spawns it automatically at startup when present. The installer does not bundle Playwright Chromium; browser automation first tries bundled Chromium and then falls back to installed Microsoft Edge or Google Chrome. Install Playwright Chromium separately if neither browser is present (`cd backend; uv run playwright install chromium`). For tailored résumés, worker matching, and assisted form filling from source, either set `AUTOJOB_PORT` and `AUTOJOB_TOKEN` to an already-running worker, or point `AUTOJOB_WORKER_PATH` at the `autojob-core` sidecar (or place it beside the desktop executable or in the app resource directory, including `bin/`). When an executable is present the desktop spawns it with `--port 0` and `--parent-pid`, reads the `AUTOJOB_READY` handshake in the background, and stops it on exit; set `AUTOJOB_DISABLE_WORKER=1` to disable auto-spawn. Updates are manual for now: use Settings -> Check for updates to open GitHub Releases (CI attaches installers to `v*` tags), download a newer installer, and run it; there is no automatic background updater. See [backend/README.md](backend/README.md) and [docs/NATIVE.md](docs/NATIVE.md).
 
 ## Architecture
 

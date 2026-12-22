@@ -108,8 +108,8 @@ def test_settings_update_persists_all_fields_and_validates(isolated_settings):
     db = isolated_settings
     result = update_settings(
         SettingsUpdate(
-            mode="autonomous",
-            autonomous_opt_in=True,
+            mode="assisted",
+            autonomous_opt_in=False,
             linkedin_opt_in=True,
             linkedin_acknowledgment="I UNDERSTAND THE RISK",
             daily_caps=DailyCaps(linkedin=5, ats=8, global_=10),
@@ -128,8 +128,8 @@ def test_settings_update_persists_all_fields_and_validates(isolated_settings):
         ),
         db=db,
     )
-    assert result.mode == "autonomous"
-    assert result.autonomous_opt_in is True
+    assert result.mode == "assisted"
+    assert result.autonomous_opt_in is False
     assert result.linkedin_opt_in is True
     assert result.daily_caps.linkedin == 5
     assert result.daily_caps.global_ == 10
@@ -138,12 +138,14 @@ def test_settings_update_persists_all_fields_and_validates(isolated_settings):
     assert result.llm.model_strong == "gemini-2.5-pro"
     assert result.inter_application_cooldown_min == [4, 9]
 
-    # Removing the autonomous opt-in downgrades the persisted mode.
-    downgraded = update_settings(
-        SettingsUpdate(autonomous_opt_in=False), db=db
-    )
-    assert downgraded.mode == "assisted"
-    assert downgraded.autonomous_opt_in is False
+    # Autonomous submission is coming soon and cannot be enabled yet.
+    with pytest.raises(AppException) as exc:
+        update_settings(SettingsUpdate(mode="autonomous"), db=db)
+    assert exc.value.code == "validation_error"
+    assert "coming soon" in exc.value.message.lower()
+    with pytest.raises(AppException) as exc:
+        update_settings(SettingsUpdate(autonomous_opt_in=True), db=db)
+    assert exc.value.code == "validation_error"
 
     with pytest.raises(AppException) as exc:
         update_settings(
@@ -160,7 +162,7 @@ def test_settings_update_persists_all_fields_and_validates(isolated_settings):
     assert exc.value.code == "validation_error"
 
 
-def test_start_application_honors_persisted_mode(isolated_settings):
+def test_start_application_forces_assisted_review(isolated_settings):
     db = isolated_settings
     data = dict(DEFAULT_SETTINGS)
     data["mode"] = "autonomous"
@@ -178,7 +180,7 @@ def test_start_application_honors_persisted_mode(isolated_settings):
     li = start_application(linkedin_job.id, BackgroundTasks(), db=db)
     try:
         ats_app = db.query(Application).filter(Application.id == ats.application_id).one()
-        assert ats_app.submission_mode == "AUTONOMOUS"
+        assert ats_app.submission_mode == "ASSISTED_REVIEW"
         assert ats_app.platform == "GREENHOUSE"
         li_app = db.query(Application).filter(Application.id == li.application_id).one()
         assert li_app.platform == "LINKEDIN"
@@ -279,14 +281,12 @@ async def test_engine_safety_gates_follow_persisted_settings(isolated_settings, 
     assert exc.value.code == "OUTSIDE_WORKING_HOURS"
     engine.check_safety_gates(other_job, "GREENHOUSE", override_working_hours=True)
 
-    # Autonomous mode still requires the persisted opt-in.
-    settings["autonomous_opt_in"] = False
-    save_settings(db, settings)
-    assert engine._autonomous_opt_in() is False
+    # Autonomous submission is disabled and legacy opt-ins are normalized off.
     settings["autonomous_opt_in"] = True
     settings["mode"] = "autonomous"
     save_settings(db, settings)
-    assert engine._autonomous_opt_in() is True
+    assert engine._autonomous_opt_in() is False
+    assert engine._settings()["mode"] == "assisted"
 
     # Clean up this test's rows (teardown helper clears settings).
     db.query(Application).filter(Application.job_id.in_([

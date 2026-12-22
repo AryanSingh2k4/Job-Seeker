@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
 from app.errors import AppException
+from app.matcher.service import invalidate_worker_scores
 from app.models.candidate import (
     CandidateProfile,
     Certification,
@@ -358,6 +359,7 @@ def upsert_profile(payload: CandidateProfileIn, db: Session = Depends(get_db)) -
             )
 
     db.commit()
+    invalidate_worker_scores(db)
     db.refresh(profile)
     return _load_full_profile(db, profile)
 
@@ -474,6 +476,7 @@ def confirm_import_resume(payload: ResumeImportConfirmIn, db: Session = Depends(
 
     draft.status = "CONFIRMED"
     db.commit()
+    invalidate_worker_scores(db)
     db.refresh(profile)
     return _load_full_profile(db, profile)
 

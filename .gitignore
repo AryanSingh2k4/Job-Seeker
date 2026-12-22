@@ -9,7 +9,9 @@ data/
 target/
 gen/
 desktop/src-tauri/gen/
-desktop/src-tauri/resources/
+# Staged PyInstaller worker (placeholder keeps the resource path present for tauri-build)
+desktop/src-tauri/resources/worker/*
+!desktop/src-tauri/resources/worker/.gitkeep
 
 # Python worker
 __pycache__/

@@ -70,9 +70,21 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)) -> S
                 message="mode must be 'assisted' or 'autonomous'",
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             )
-        data["mode"] = mode
-    if payload.autonomous_opt_in is not None:
-        data["autonomous_opt_in"] = payload.autonomous_opt_in
+        if mode == "autonomous":
+            raise AppException(
+                code="validation_error",
+                message="Autonomous submission is coming soon and is currently disabled.",
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            )
+        data["mode"] = "assisted"
+    if payload.autonomous_opt_in:
+        raise AppException(
+            code="validation_error",
+            message="Autonomous submission is coming soon and is currently disabled.",
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
+    data["mode"] = "assisted"
+    data["autonomous_opt_in"] = False
     if payload.linkedin_opt_in is not None:
         if payload.linkedin_opt_in:
             if payload.linkedin_acknowledgment != "I UNDERSTAND THE RISK":
@@ -143,10 +155,6 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)) -> S
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             )
         data["inter_application_cooldown_min"] = cooldown
-
-    # Autonomous mode cannot be persisted without the explicit owner opt-in.
-    if data.get("mode") == "autonomous" and not data.get("autonomous_opt_in", False):
-        data["mode"] = "assisted"
 
     save_settings(db, data)
     return _to_out(load_settings(db))

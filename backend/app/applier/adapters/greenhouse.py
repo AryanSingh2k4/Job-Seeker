@@ -1,4 +1,4 @@
-"""Greenhouse ATS Platform Adapter (§4.2, §12)."""
+"""Greenhouse ATS Platform Adapter."""
 
 from __future__ import annotations
 
@@ -10,6 +10,13 @@ from typing import Any, Callable
 from playwright.async_api import Page
 
 from app.applier.adapters.base import ApplicationSubmissionResult, BaseAdapter
+from app.applier.adapters.common import (
+    click_first,
+    fill_first,
+    unconfirmed_result,
+    upload_first,
+)
+from app.applier.confirmation import capture_screenshot, capture_submission_evidence
 from app.applier.humanize import human_type
 from app.applier.qa import QAResolver, ScreeningQuestion
 from app.schemas.profile import CandidateProfileOut
@@ -42,33 +49,60 @@ class GreenhouseAdapter(BaseAdapter):
     ) -> ApplicationSubmissionResult:
         qa_records: list[dict[str, Any]] = []
         resolver = QAResolver(profile)
+        if submission_mode != "ASSISTED_REVIEW":
+            logger.warning("Greenhouse: autonomous submission is disabled; forcing assisted review")
+            submission_mode = "ASSISTED_REVIEW"
 
         try:
             logger.info("Greenhouse: Locating form fields")
-            # Wait for either #first_name or input[id*=first_name]
-            await page.wait_for_selector("#first_name, input[name='first_name']", timeout=10000)
+            await page.wait_for_selector(
+                "#first_name, input[name='first_name'], #application_form, form",
+                state="visible",
+                timeout=15000,
+            )
 
-            # Fill Standard Contact Fields
-            if await page.locator("#first_name").count() > 0:
-                await human_type(page.locator("#first_name"), profile.first_name, fast_mode=fast_mode)
-            if await page.locator("#last_name").count() > 0:
-                await human_type(page.locator("#last_name"), profile.last_name, fast_mode=fast_mode)
-            if await page.locator("#email").count() > 0:
-                await human_type(page.locator("#email"), profile.email, fast_mode=fast_mode)
-            if await page.locator("#phone").count() > 0:
-                await human_type(page.locator("#phone"), profile.phone, fast_mode=fast_mode)
+            await fill_first(
+                page,
+                ["#first_name", "input[name='first_name']", "input[autocomplete='given-name']"],
+                profile.first_name,
+                fast_mode=fast_mode,
+            )
+            await fill_first(
+                page,
+                ["#last_name", "input[name='last_name']", "input[autocomplete='family-name']"],
+                profile.last_name,
+                fast_mode=fast_mode,
+            )
+            await fill_first(
+                page,
+                ["#email", "input[name='email']", "input[type='email']"],
+                profile.email,
+                fast_mode=fast_mode,
+            )
+            await fill_first(
+                page,
+                ["#phone", "input[name='phone']", "input[type='tel']"],
+                profile.phone,
+                fast_mode=fast_mode,
+            )
 
-            # Resume upload
-            if resume_pdf_path and resume_pdf_path.is_file():
-                file_input = page.locator("input[type='file'][id*='resume'], input[type='file']")
-                if await file_input.count() > 0:
-                    await file_input.first.set_input_files(str(resume_pdf_path.resolve()))
+            await upload_first(
+                page,
+                [
+                    "input[type='file'][id*='resume']",
+                    "input[type='file'][name*='resume']",
+                    "input[type='file']",
+                ],
+                resume_pdf_path,
+            )
 
-            # Cover letter
             if cover_letter:
-                cl_input = page.locator("#cover_letter, textarea[id*='cover_letter']")
-                if await cl_input.count() > 0:
-                    await human_type(cl_input.first, cover_letter, fast_mode=fast_mode)
+                await fill_first(
+                    page,
+                    ["#cover_letter", "textarea[id*='cover_letter']", "textarea[name*='cover']"],
+                    cover_letter,
+                    fast_mode=fast_mode,
+                )
 
             # Custom questions in .field containers
             fields = page.locator(".field:has(input, select, textarea)")
@@ -78,9 +112,11 @@ class GreenhouseAdapter(BaseAdapter):
                 label_elem = f_elem.locator("label").first
                 if await label_elem.count() == 0:
                     continue
-                label_text = await label_elem.inner_text()
-                # Skip already filled standard fields
-                if any(x in label_text.lower() for x in ("first name", "last name", "email", "phone", "resume", "cover letter")):
+                label_text = (await label_elem.inner_text()).strip()
+                if not label_text or any(
+                    x in label_text.lower()
+                    for x in ("first name", "last name", "email", "phone", "resume", "cover letter")
+                ):
                     continue
 
                 q = ScreeningQuestion(text=label_text)
@@ -94,46 +130,65 @@ class GreenhouseAdapter(BaseAdapter):
                 })
                 if on_qa_answered:
                     on_qa_answered(qa_records[-1])
+                if not res.answer_value:
+                    continue
 
-                # Fill input or select if found
-                sel = f_elem.locator("select")
-                inp = f_elem.locator("input[type='text']")
-                if await sel.count() > 0:
+                if await f_elem.locator("select").count() > 0:
                     try:
-                        await sel.select_option(label=res.answer_value)
+                        await f_elem.locator("select").first.select_option(label=res.answer_value)
                     except Exception:
-                        pass
-                elif await inp.count() > 0:
-                    await human_type(inp, res.answer_value, fast_mode=fast_mode)
+                        try:
+                            await f_elem.locator("select").first.select_option(value=res.answer_value)
+                        except Exception:
+                            logger.debug("Greenhouse: could not select option %r", res.answer_value)
+                elif await f_elem.locator("textarea").count() > 0:
+                    await human_type(f_elem.locator("textarea").first, res.answer_value, fast_mode=fast_mode)
+                elif await f_elem.locator("input[type='text'], input:not([type])").count() > 0:
+                    await human_type(
+                        f_elem.locator("input[type='text'], input:not([type])").first,
+                        res.answer_value,
+                        fast_mode=fast_mode,
+                    )
 
-            # Assisted Review Pause
             if submission_mode == "ASSISTED_REVIEW" and approval_event is not None:
                 logger.info("Greenhouse: Pausing for review approval...")
                 await approval_event.wait()
 
-            # Submit
-            submit_btn = page.locator("#submit_app, button[type='submit']")
-            if await submit_btn.count() > 0:
-                await submit_btn.first.click()
+            clicked = await click_first(
+                page,
+                ["#submit_app", "button[type='submit']", "input[type='submit']", "button:has-text('Submit')"],
+                timeout_ms=15000,
+            )
+            if not clicked:
+                screenshot = await capture_screenshot(page, "greenhouse_failure")
+                return ApplicationSubmissionResult(
+                    status="FAILED",
+                    failure_stage="FINAL_SUBMIT",
+                    failure_reason="Greenhouse submit button was not found.",
+                    screenshot_path=screenshot,
+                    qa_audit_records=qa_records,
+                )
 
-            # Screenshot
-            screenshot_dir = Path("data/screenshots")
-            screenshot_dir.mkdir(parents=True, exist_ok=True)
-            screenshot_file = screenshot_dir / "greenhouse_submission.png"
-            await page.screenshot(path=str(screenshot_file))
+            evidence = await capture_submission_evidence(
+                page, "GREENHOUSE", "greenhouse_submission"
+            )
+            if not evidence.confirmed or not evidence.receipt:
+                return unconfirmed_result("Greenhouse", evidence, qa_records)
 
             return ApplicationSubmissionResult(
                 status="SUBMITTED",
-                confirmation_receipt="GH-CONFIRMED",
-                screenshot_path=str(screenshot_file),
+                confirmation_receipt=evidence.receipt,
+                screenshot_path=evidence.screenshot_path,
                 qa_audit_records=qa_records,
             )
 
         except Exception as e:
             logger.error("Greenhouse submission failed: %s", e)
+            screenshot = await capture_screenshot(page, "greenhouse_failure")
             return ApplicationSubmissionResult(
                 status="FAILED",
                 failure_stage="FINAL_SUBMIT",
                 failure_reason=str(e),
+                screenshot_path=screenshot,
                 qa_audit_records=qa_records,
             )

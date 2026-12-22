@@ -121,8 +121,12 @@ pub fn mutate(path: &Path, action: &str, f: &Form) -> Result<String> {
             profile.remote = f.contains_key("remote");
             profile.relocate = f.contains_key("relocate");
             profile.save(&db)?;
+            store::invalidate_worker_scores(&db)?;
         }
-        "record" | "delete" => records::update(&db, f, action == "delete")?,
+        "record" | "delete" => {
+            records::update(&db, f, action == "delete")?;
+            store::invalidate_worker_scores(&db)?;
+        }
         "settings" => settings::save(&mut db, f)?,
         "board" => discovery::update_board(&mut db, f)?,
         "job" => {
@@ -162,6 +166,10 @@ pub fn mutate(path: &Path, action: &str, f: &Form) -> Result<String> {
         }
         "artifact" => return partner::artifact(&db, path, f),
         "partner" => return partner::request(&db, f),
+        "updates" => {
+            webbrowser::open("https://github.com/AryanSingh2k4/Job-Seeker/releases/latest")?;
+            return Ok("Opened GitHub Releases for manual updates".into());
+        }
         _ => bail!("Unknown action"),
     }
     Ok("Changes saved".into())
@@ -364,8 +372,7 @@ mod tests {
             ("company_cooldown_days", "12"),
             ("crawl_interval_minutes", "30"),
             ("crawl_max_companies_per_day", "12"),
-            ("mode", "autonomous"),
-            ("autonomous_opt_in", "on"),
+            ("mode", "assisted"),
             ("llm_provider", "gemini"),
             ("llm_model", "gemini-2.0-flash"),
             ("llm_model_strong", "gemini-2.5-pro"),
@@ -374,8 +381,8 @@ mod tests {
         mutate(&path, "settings", &f)?;
         let db = store::open(&path)?;
         let saved = settings::load(&db)?;
-        assert_eq!(saved["mode"], "autonomous");
-        assert_eq!(saved["autonomous_opt_in"], true);
+        assert_eq!(saved["mode"], "assisted");
+        assert_eq!(saved["autonomous_opt_in"], false);
         assert_eq!(saved["llm"]["provider"], "gemini");
         assert_eq!(saved["llm"]["model_strong"], "gemini-2.5-pro");
         assert_eq!(saved["llm"]["monthly_budget_usd"], 12.5);
@@ -405,6 +412,21 @@ mod tests {
         assert_eq!(saved["linkedin_opt_in"], true);
         assert_eq!(saved["autonomous_opt_in"], false);
         assert_eq!(saved["mode"], "assisted");
+
+        // Autonomous submission is coming soon and cannot be saved.
+        let autonomous = form(&[
+            ("global", "1"),
+            ("ats", "1"),
+            ("linkedin", "0"),
+            ("start", "08:30"),
+            ("end", "17:00"),
+            ("day0", "on"),
+            ("company_cooldown_days", "12"),
+            ("crawl_interval_minutes", "30"),
+            ("crawl_max_companies_per_day", "12"),
+            ("mode", "autonomous"),
+        ]);
+        assert!(mutate(&path, "settings", &autonomous).is_err());
 
         for (id, source, title) in [
             ("job-cap-1", "greenhouse", "Engineer One"),
@@ -451,19 +473,21 @@ mod tests {
         let settings_page = render(&path, "settings", &Form::new())?;
         for field in [
             "name=\"mode\"",
-            "name=\"autonomous_opt_in\"",
+            "Autonomous (coming soon)",
             "name=\"linkedin_opt_in\"",
             "name=\"linkedin_acknowledgment\"",
             "name=\"llm_provider\"",
             "name=\"llm_model\"",
             "name=\"llm_model_strong\"",
             "name=\"llm_monthly_budget_usd\"",
+            "data-action=\"updates\"",
         ] {
             assert!(
                 settings_page.contains(field),
                 "missing settings field {field}"
             );
         }
+        assert!(!settings_page.contains("name=\"autonomous_opt_in\""));
         Ok(())
     }
     #[test]
@@ -475,12 +499,15 @@ mod tests {
             &db,
             "system_settings",
             &serde_json::json!({
-                "mode": "assisted",
+                "mode": "autonomous",
+                "autonomous_opt_in": true,
                 "daily_caps": {"global": 5},
                 "llm": {"provider": "gemini"}
             }),
         )?;
         let legacy = settings::load(&db)?;
+        assert_eq!(legacy["mode"], "assisted");
+        assert_eq!(legacy["autonomous_opt_in"], false);
         assert_eq!(legacy["daily_caps"]["global"], 5);
         assert_eq!(legacy["daily_caps"]["ats"], 40);
         assert_eq!(legacy["daily_caps"]["linkedin"], 25);
@@ -488,6 +515,27 @@ mod tests {
         assert_eq!(legacy["llm"]["model"], "gpt-4o-mini");
         assert_eq!(legacy["llm"]["monthly_budget_usd"], 30.0);
         assert_eq!(legacy["working_hours"]["start"], "08:30");
+        Ok(())
+    }
+    #[test]
+    fn profile_edit_invalidates_worker_scores() -> Result<()> {
+        let root = TestDir::new()?;
+        let path = root.0.join("test.db");
+        let db = store::open(&path)?;
+        db.execute(
+            "INSERT INTO jobs(id,fingerprint,source,source_url,canonical_url,title,company,location,workplace_type,skills_required,description_clean,application_type,ats_provider,application_url,status,match_reasons,metadata) VALUES ('j1','j1','greenhouse','https://example.org','https://example.org','Engineer','Acme','Remote','remote','[]','Build systems','ats_direct','greenhouse','https://example.org','scored','[]','{\"worker_scored\":true}'), ('j2','j2','greenhouse','https://example.org','https://example.org','Engineer 2','Acme','Remote','remote','[]','Build systems','ats_direct','greenhouse','https://example.org','ready_to_apply','[]','{\"worker_scored\":true}')",
+            [],
+        )?;
+        assert_eq!(store::invalidate_worker_scores(&db)?, 1);
+        let (status, meta): (String, String) =
+            db.query_row("SELECT status, metadata FROM jobs WHERE id='j1'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        assert_eq!(status, "scored");
+        assert!(meta.contains("\"worker_scored\":false"));
+        let protected_status: String =
+            db.query_row("SELECT status FROM jobs WHERE id='j2'", [], |r| r.get(0))?;
+        assert_eq!(protected_status, "ready_to_apply");
         Ok(())
     }
     #[test]

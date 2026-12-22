@@ -49,6 +49,10 @@ pub fn load(db: &Connection) -> Result<Value> {
     if let (Some(map), Some(default_map)) = (v.as_object_mut(), defaults.as_object()) {
         merge_defaults(map, default_map);
     }
+    // Autonomous submission is coming soon and disabled for now. Normalize
+    // legacy rows so the UI and worker always see assisted-only state.
+    v["mode"] = json!("assisted");
+    v["autonomous_opt_in"] = json!(false);
     Ok(v)
 }
 
@@ -89,18 +93,13 @@ pub fn save(db: &mut Connection, f: &Form) -> Result<()> {
         .collect();
     s["working_hours"]["days"] = json!(days);
 
-    // Submission mode and risk-lane opt-ins.
+    // Submission mode and risk-lane opt-ins. Autonomous submission is coming
+    // soon and cannot be enabled yet.
     let requested_mode = crate::val(f, "mode").trim().to_ascii_lowercase();
-    let mut mode = if requested_mode.is_empty() {
-        s["mode"].as_str().unwrap_or("assisted").to_string()
-    } else {
-        requested_mode
-    };
     ensure!(
-        mode == "assisted" || mode == "autonomous",
-        "Invalid submission mode"
+        requested_mode.is_empty() || requested_mode == "assisted",
+        "Autonomous submission is coming soon and is currently disabled"
     );
-    let autonomous_on = f.contains_key("autonomous_opt_in");
     let linkedin_on = f.contains_key("linkedin_opt_in");
     if linkedin_on && s["linkedin_opt_in"] != true {
         ensure!(
@@ -108,11 +107,8 @@ pub fn save(db: &mut Connection, f: &Form) -> Result<()> {
             "Type I UNDERSTAND THE RISK to enable the LinkedIn lane"
         );
     }
-    if !autonomous_on {
-        mode = "assisted".into();
-    }
-    s["mode"] = json!(mode);
-    s["autonomous_opt_in"] = json!(autonomous_on);
+    s["mode"] = json!("assisted");
+    s["autonomous_opt_in"] = json!(false);
     s["linkedin_opt_in"] = json!(linkedin_on);
 
     // Optional LLM provider/model/budget configuration.

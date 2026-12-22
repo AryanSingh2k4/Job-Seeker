@@ -175,6 +175,16 @@ pub fn jobs(db: &Connection, f: &Filter) -> Result<Vec<Job>> {
     )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
+/// Mark non-protected jobs for advanced re-scoring after profile edits while
+/// preserving the standalone desktop state for discovered/scored jobs.
+pub fn invalidate_worker_scores(db: &Connection) -> Result<usize> {
+    let changed = db.execute(
+        "UPDATE jobs SET status = CASE WHEN status='skipped' THEN 'score_queued' ELSE status END, metadata = json_set(COALESCE(NULLIF(metadata,''),'{}'), '$.worker_scored', json('false'), '$.needs_rescore', json('true')) WHERE status IN ('discovered','scored','skipped','score_queued')",
+        [],
+    )?;
+    Ok(changed)
+}
+
 pub fn action(db: &mut Connection, id: &str, old: &str, new: &str) -> Result<()> {
     ensure!(
         matches!(

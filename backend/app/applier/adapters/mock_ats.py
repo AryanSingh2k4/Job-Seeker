@@ -14,6 +14,8 @@ from typing import Any, Callable
 from playwright.async_api import Page
 
 from app.applier.adapters.base import ApplicationSubmissionResult, BaseAdapter
+from app.applier.adapters.common import unconfirmed_result
+from app.applier.confirmation import capture_submission_evidence
 from app.applier.humanize import human_type
 from app.applier.qa import QAResolver, ScreeningQuestion
 from app.schemas.profile import CandidateProfileOut
@@ -46,6 +48,9 @@ class MockATSAdapter(BaseAdapter):
     ) -> ApplicationSubmissionResult:
         qa_records: list[dict[str, Any]] = []
         resolver = QAResolver(profile)
+        if submission_mode != "ASSISTED_REVIEW":
+            logger.warning("MockATS: autonomous submission is disabled; forcing assisted review")
+            submission_mode = "ASSISTED_REVIEW"
 
         # -------------------------------------------------------------
         # Step 1: Contact Information & File Upload
@@ -237,24 +242,19 @@ class MockATSAdapter(BaseAdapter):
             logger.info("MockATS: Submitting application")
             await page.locator('#step-review button[data-test="submit"]').click()
 
-            # Wait for confirmation screen
-            await page.wait_for_selector("#confirmation", state="visible", timeout=10000)
+            # Wait for and verify the real confirmation screen + receipt.
+            evidence = await capture_submission_evidence(
+                page, "MOCK_ATS", "mock_ats_submission", timeout_ms=10000
+            )
+            if not evidence.confirmed or not evidence.receipt:
+                logger.warning("MockATS: no real confirmation detected after submit")
+                return unconfirmed_result("MockATS", evidence, qa_records)
 
-            # Extract confirmation receipt
-            receipt_elem = page.locator('[data-test="receipt"]')
-            receipt_text = await receipt_elem.inner_text() if await receipt_elem.count() > 0 else "MOCK-RECEIPT-OK"
-
-            # Capture confirmation screenshot
-            screenshot_dir = Path("data/screenshots")
-            screenshot_dir.mkdir(parents=True, exist_ok=True)
-            screenshot_file = screenshot_dir / f"mock_ats_{receipt_text}.png"
-            await page.screenshot(path=str(screenshot_file), full_page=True)
-
-            logger.info("MockATS: Successfully submitted! Receipt=%s", receipt_text)
+            logger.info("MockATS: Successfully submitted! Receipt=%s", evidence.receipt)
             return ApplicationSubmissionResult(
                 status="SUBMITTED",
-                confirmation_receipt=receipt_text,
-                screenshot_path=str(screenshot_file),
+                confirmation_receipt=evidence.receipt,
+                screenshot_path=evidence.screenshot_path,
                 qa_audit_records=qa_records,
             )
         except Exception as e:

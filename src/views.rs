@@ -30,7 +30,7 @@ fn worker_button(op: &str, label: &str, id: &str, class: &str) -> Markup {
     let confirm = match op {
         "approve" => Some("Submit this application through the connected worker?"),
         "start" => Some("Start assisted form filling in the connected browser?"),
-        "abort" => Some("Abort this application?"),
+        "abort" => Some("Cancel this run? The browser page will close and the job can be retried."),
         _ => None,
     };
     html! {
@@ -628,7 +628,7 @@ fn jobs(db: &Connection, f: &Form, review: bool) -> Result<Markup> {
             @if !review {
                 select.field.filter-select name="status" aria-label="Job stage" {
                     option value=""{"All stages"}
-                    @for s in ["discovered", "filtered_out", "scored", "ready_to_apply", "skipped", "archived", "applied", "tailoring", "applying"] {
+                    @for s in ["discovered", "filtered_out", "score_queued", "scored", "ready_to_apply", "skipped", "archived", "applied", "tailoring", "applying"] {
                         option value=(s) selected[filter.status == s]{(s.replace('_', " "))}
                     }
                 }
@@ -822,6 +822,7 @@ fn detail(db: &Connection, id: &str) -> Result<Markup> {
                 }
             }
             @if partner::enabled() {
+                (worker_button("score", "Re-score with worker", id, "btn btn-outline btn-sm"))
                 (worker_button("tailor", "Tailor résumé", id, "btn btn-outline btn-sm"))
                 @if status == "ready_to_apply" {
                     (worker_button("start", "Start assisted review", id, "btn btn-primary btn-sm"))
@@ -1027,9 +1028,9 @@ fn review(db: &Connection, f: &Form) -> Result<Markup> {
                 div.review-actions {
                     @if partner::enabled() {
                         (worker_button("approve", "Approve and submit", &r.id, "btn btn-primary btn-sm"))
-                        (worker_button("abort", "Discard", &r.id, "btn btn-danger btn-sm"))
+                        (worker_button("abort", "Cancel run", &r.id, "btn btn-danger btn-sm"))
                     } @else {
-                        small.faint{"Connect the application worker to approve or abort."}
+                        small.faint{"Connect the application worker to approve or cancel runs."}
                     }
                     button.btn.btn-outline.btn-sm type="button" data-view="runs" data-id=(r.id) {
                         "Open run" (ui::icon("arrow-right", "icon icon-xs"))
@@ -1196,9 +1197,9 @@ fn application_details(db: &Connection, r: &AppRow, allow_review_actions: bool) 
         actions = html! {
             @if partner::enabled() {
                 (worker_button("approve", "Approve and submit", &r.id, "btn btn-primary btn-sm"))
-                (worker_button("abort", "Discard", &r.id, "btn btn-danger btn-sm"))
+                (worker_button("abort", "Cancel run", &r.id, "btn btn-danger btn-sm"))
             } @else {
-                small.faint{"Connect the application worker to approve or abort."}
+                small.faint{"Connect the application worker to approve or cancel runs."}
             }
         };
     } else if r.status == "PAUSED_FOR_REVIEW" {
@@ -1207,7 +1208,7 @@ fn application_details(db: &Connection, r: &AppRow, allow_review_actions: bool) 
                 (worker_button("approve", "Approve and submit", &r.id, "btn btn-primary btn-sm"))
                 (worker_button("abort", "Abort", &r.id, "btn btn-danger btn-sm"))
             } @else {
-                small.faint{"Connect the application worker to approve or abort."}
+                small.faint{"Connect the application worker to approve or cancel runs."}
             }
         };
     }
@@ -1310,7 +1311,7 @@ fn applications(db: &Connection, f: &Form) -> Result<Markup> {
             form.toolbar.filter-bar.compact data-action="filter" {
                 select.field.filter-select name="status" aria-label="Status" {
                     option value=""{"All applications"}
-                    @for s in ["SUBMITTED", "APPLIED", "QUEUED", "PAUSED_FOR_REVIEW", "FAILED", "BLOCKED", "CAPTCHA_BLOCKED", "DISCARDED"] {
+                    @for s in ["SUBMITTED", "APPLIED", "QUEUED", "PAUSED_FOR_REVIEW", "FAILED", "BLOCKED", "CAPTCHA_BLOCKED", "DISCARDED", "CANCELLED"] {
                         option value=(s) selected[status == s]{(s.replace('_', " "))}
                     }
                 }
@@ -1499,6 +1500,14 @@ fn run_detail(db: &Connection, id: &str) -> Result<Markup> {
                             @if !r.failure_reason.is_empty() { p{(r.failure_reason)} }
                         }
                     }
+                } @else if matches!(r.status.as_str(), "PAUSED_FOR_REVIEW" | "CANCELLED") && !r.failure_reason.is_empty() {
+                    div class=(if r.status == "PAUSED_FOR_REVIEW" {"alert alert-warn"} else {"alert alert-neg"}) {
+                        (ui::icon("alert-triangle", "icon icon-sm"))
+                        div {
+                            strong{(if r.status == "CANCELLED" {"Run cancelled"} else {"Review needed"})}
+                            p{(r.failure_reason)}
+                        }
+                    }
                 }
                 div.run-grid {
                     article.panel.event-panel {
@@ -1559,13 +1568,15 @@ fn run_detail(db: &Connection, id: &str) -> Result<Markup> {
                                     span.receipt-value.mono{(if r.receipt.is_empty() { "—" } else { r.receipt.as_str() })}
                                 }
                             }
-                            @if r.status == "PAUSED_FOR_REVIEW" {
+                            @if matches!(r.status.as_str(), "QUEUED" | "STARTING" | "AUTOFILLING" | "PAUSED_FOR_REVIEW") {
                                 div.review-actions {
                                     @if partner::enabled() {
-                                        (worker_button("approve", "Approve and submit", &r.id, "btn btn-primary btn-sm"))
-                                        (worker_button("abort", "Abort", &r.id, "btn btn-danger btn-sm"))
+                                        @if r.status == "PAUSED_FOR_REVIEW" {
+                                            (worker_button("approve", "Approve and submit", &r.id, "btn btn-primary btn-sm"))
+                                        }
+                                        (worker_button("abort", "Cancel run", &r.id, "btn btn-danger btn-sm"))
                                     } @else {
-                                        small.faint{"Connect the application worker to approve or abort."}
+                                        small.faint{"Connect the application worker to approve or cancel runs."}
                                     }
                                 }
                             }
@@ -1902,7 +1913,6 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
     let days = s["working_hours"]["days"].as_array();
     let day_on = |i: usize| days.is_some_and(|a| a.contains(&serde_json::json!(i)));
     let linkedin_on = s["linkedin_opt_in"] == true;
-    let autonomous_on = s["autonomous_opt_in"] == true;
 
     let board_rows: Vec<Markup> = boards
         .iter()
@@ -1977,18 +1987,15 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
                         (ui::section_title("Submission & risk lanes", None))
                         div.setting-rows {
                             div.setting-row {
-                                div { div.row-label{"Submission mode"} div.row-hint{"Assisted pauses for your review; autonomous still requires a 95+ match, 100% deterministic answers and the opt-in below"} }
+                                div { div.row-label{"Submission mode"} div.row-hint{"Assisted review pauses for your approval before Submit. Autonomous submission is coming soon."} }
                                 select.field name="mode" aria-label="Submission mode" {
-                                    option value="assisted" selected[s["mode"].as_str().unwrap_or("assisted") == "assisted"]{"Assisted review"}
-                                    option value="autonomous" selected[s["mode"].as_str().unwrap_or("assisted") == "autonomous"]{"Autonomous (gated)"}
+                                    option value="assisted" selected[true]{"Assisted review"}
+                                    option value="autonomous" disabled{"Autonomous (coming soon)"}
                                 }
                             }
                             div.setting-row {
-                                div { div.row-label{"Autonomous mode opt-in"} div.row-hint{"Non-LinkedIn ATS roles only; non-deterministic answers automatically drop back to review"} }
-                                label.check {
-                                    input type="checkbox" name="autonomous_opt_in" checked[autonomous_on];
-                                    span{ (if autonomous_on {"Enabled"} else {"Disabled"}) }
-                                }
+                                div { div.row-label{"Autonomous mode"} div.row-hint{"Coming soon. Every run currently stops for human review before Submit."} }
+                                (ui::chip("coming soon", "neutral"))
                             }
                             div.setting-row {
                                 div { div.row-label{"LinkedIn lane"} div.row-hint{"Off by default. Requires typing I UNDERSTAND THE RISK to enable; assisted review only"} }
@@ -2084,8 +2091,13 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
                     div.local-actions {
                         (action_button("backup", "Create database backup", "", "btn btn-outline btn-sm"))
                         (action_button("export", "Export applications", "", "btn btn-outline btn-sm"))
+                        (action_button("updates", "Check for updates", "", "btn btn-outline btn-sm"))
                     }
-                    p.panel-sub{(if partner::enabled(){"Local worker configured. Confirm its status on Runs."}else{"Worker offline. Manual tracking and discovery are available."})}
+                    p.panel-sub{
+                        (if partner::enabled(){"Local worker configured. Confirm its status on Runs.".to_string()}
+                        else if let Some(message) = partner::status_message() { message }
+                        else {"Worker offline. Manual tracking and discovery are available.".to_string()})
+                    }
                 }
                 article.panel.setting-panel.boards-panel {
                     (ui::section_title(&format!("Company boards · {}", boards.len()), Some(html! { span.mini-faint{(enabled) " enabled"} })))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 from fastapi.responses import FileResponse
@@ -11,9 +12,12 @@ from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.api.deps import PaginationParams, get_db
-from app.applier.engine import ApplicationEngine, approve_application as set_approval
+from app.applier.engine import (
+    ApplicationEngine,
+    approve_application as set_approval,
+    request_cancellation,
+)
 from app.errors import AppException
-from app.system_settings import load_settings
 from app.models.application import Application, AuditLog, QAAnswerAudit
 from app.models.job import Job
 from app.schemas.application import (
@@ -233,14 +237,9 @@ def start_application(
     platform = "LINKEDIN" if "linkedin.com" in apply_url else (
         job.ats_provider.upper() if job.ats_provider else "GREENHOUSE"
     )
-    stored = load_settings(db, create=False)
+    # Autonomous submission is coming soon and disabled: every run starts in
+    # assisted review and stops for explicit human approval.
     submission_mode = "ASSISTED_REVIEW"
-    if (
-        platform != "LINKEDIN"
-        and str(stored.get("mode", "assisted")).lower() == "autonomous"
-        and bool(stored.get("autonomous_opt_in", False))
-    ):
-        submission_mode = "AUTONOMOUS"
 
     app_id = str(uuid.uuid4())
     app = Application(
@@ -266,8 +265,16 @@ def start_application(
     return ApplicationStartResponse(application_id=app_id, status="QUEUED")
 
 
+CANCELLABLE_STATUSES = {
+    "QUEUED",
+    "STARTING",
+    "AUTOFILLING",
+    "PAUSED_FOR_REVIEW",
+}
+
+
 @router.post("/approve/{id}", response_model=ApplicationActionResponse)
-def approve_application(id: str, db: Session = Depends(get_db)) -> ApplicationActionResponse:
+async def approve_application(id: str, db: Session = Depends(get_db)) -> ApplicationActionResponse:
     app = db.query(Application).filter(Application.id == id).first()
     if not app:
         raise AppException(
@@ -275,15 +282,26 @@ def approve_application(id: str, db: Session = Depends(get_db)) -> ApplicationAc
             message=f"Application {id} does not exist",
             status_code=status.HTTP_404_NOT_FOUND,
         )
+    if app.status != "PAUSED_FOR_REVIEW":
+        raise AppException(
+            code="INVALID_STATE",
+            message=f"Application {id} is {app.status}, not PAUSED_FOR_REVIEW",
+            status_code=status.HTTP_409_CONFLICT,
+        )
 
-    set_approval(id)
-    app.status = "SUBMITTED"
-    db.commit()
-    return ApplicationActionResponse(status="SUBMITTED")
+    # Wake the live run; the adapter will submit and the engine will only mark
+    # SUBMITTED after receiving real ATS confirmation evidence.
+    if not set_approval(id):
+        raise AppException(
+            code="INVALID_STATE",
+            message="Review run is no longer active; start the application again.",
+            status_code=status.HTTP_409_CONFLICT,
+        )
+    return ApplicationActionResponse(status="RESUMING")
 
 
 @router.post("/abort/{id}", response_model=ApplicationActionResponse)
-def abort_application(id: str, db: Session = Depends(get_db)) -> ApplicationActionResponse:
+async def abort_application(id: str, db: Session = Depends(get_db)) -> ApplicationActionResponse:
     app = db.query(Application).filter(Application.id == id).first()
     if not app:
         raise AppException(
@@ -291,7 +309,25 @@ def abort_application(id: str, db: Session = Depends(get_db)) -> ApplicationActi
             message=f"Application {id} does not exist",
             status_code=status.HTTP_404_NOT_FOUND,
         )
+    if app.status not in CANCELLABLE_STATUSES:
+        raise AppException(
+            code="INVALID_STATE",
+            message=f"Application {id} is {app.status} and cannot be cancelled",
+            status_code=status.HTTP_409_CONFLICT,
+        )
 
-    app.status = "DISCARDED"
+    # Signal the in-flight engine task (if any) to stop, close its page, and
+    # preserve evidence. The browser stays open for other runs.
+    request_cancellation(id)
+
+    now = datetime.now(timezone.utc)
+    app.status = "CANCELLED"
+    app.completed_at = now
+    app.failure_stage = "CANCELLED"
+    app.failure_reason = "Cancelled by user"
+    app.confirmation_receipt = None
+    job = db.query(Job).filter(Job.id == app.job_id).first()
+    if job and job.status == "applying":
+        job.status = "ready_to_apply"
     db.commit()
-    return ApplicationActionResponse(status="DISCARDED")
+    return ApplicationActionResponse(status="CANCELLED")

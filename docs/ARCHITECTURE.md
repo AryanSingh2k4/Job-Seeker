@@ -25,7 +25,8 @@ The desktop and worker share the same SQLite database (WAL). Data locations:
 ## Data flow
 
 - Desktop discovery writes jobs directly to SQLite and computes a local discovery-stage score and match reasons from profile keywords and skills.
-- The worker polls/updates the same database; the desktop watches `data_version` every 3 seconds and refreshes views.
+- The worker polls/updates the same database; the desktop watches `data_version` every 3 seconds and refreshes views. The worker match loop also picks up Rust-discovered jobs not yet advanced-scored; profile edits invalidate worker scores for re-scoring. The desktop scheduler owns discovery while `native_schedule` is enabled and the worker crawl loop skips its own sweep.
+- Submission is assisted-only (autonomous coming soon). Approval resumes the paused run; cancellation closes the page and marks the run CANCELLED so it can be retried. Only real ATS confirmation evidence can mark an application SUBMITTED; screenshots and receipts are stored under the data directory.
 - Worker actions are proxied from the desktop over `127.0.0.1` with `AUTOJOB_PORT` + `AUTOJOB_TOKEN` (bearer auth, no redirects, localhost only). If no connection is configured, the desktop can spawn an adjacent `autojob-core` executable (or `AUTOJOB_WORKER_PATH`), read the `AUTOJOB_READY` handshake (`port`, `token`, `version`), and stop it on exit. Shared settings (mode, opt-ins, caps, working hours, cooldown, LLM models/budget) are read from the `system_settings` row by both sides; API keys stay in the worker's keyring/env.
 - Attachments (résumé PDFs, screenshots) are read from inside the database directory tree only.
 

@@ -73,7 +73,12 @@ def load_settings(db: Session, *, create: bool = False) -> dict[str, Any]:
             db.commit()
             db.refresh(row)
         return data
-    return _merge(DEFAULT_SETTINGS, _decode(row.value))
+    merged = _merge(DEFAULT_SETTINGS, _decode(row.value))
+    # Autonomous submission is coming soon and currently disabled. Normalize
+    # legacy rows so every caller sees the assisted-only state.
+    merged["mode"] = "assisted"
+    merged["autonomous_opt_in"] = False
+    return merged
 
 
 def save_settings(db: Session, data: dict[str, Any]) -> None:

@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from pathlib import Path
 from typing import Any
 
 from playwright.async_api import BrowserContext, Page, Playwright, async_playwright
@@ -91,24 +90,63 @@ class BrowserRuntimeManager:
                     headless = getattr(settings, "browser_headless", False)
 
             self._playwright = await async_playwright().start()
-            self._context = await self._playwright.chromium.launch_persistent_context(
-                user_data_dir=str(profile_dir),
-                headless=headless,
-                viewport={"width": 1280, "height": 900},
-                args=[
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                    "--disable-blink-features=AutomationControlled",
-                ],
+            launch_args = [
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-blink-features=AutomationControlled",
+            ]
+            attempts: list[dict[str, Any]] = [{}]
+            # If Playwright's bundled Chromium is unavailable (common in a
+            # bundled worker install), fall back to an installed Chromium-based
+            # browser so browser automation still works.
+            attempts.extend([{"channel": "msedge"}, {"channel": "chrome"}])
+            last_error: Exception | None = None
+            for extra in attempts:
+                try:
+                    self._context = await self._playwright.chromium.launch_persistent_context(
+                        user_data_dir=str(profile_dir),
+                        headless=headless,
+                        viewport={"width": 1280, "height": 900},
+                        args=launch_args,
+                        **extra,
+                    )
+                    self._is_running = True
+                    channel = extra.get("channel", "bundled-chromium")
+                    logger.info(
+                        "Launched dedicated automation browser (%s, headless=%s) at %s",
+                        channel,
+                        headless,
+                        profile_dir,
+                    )
+                    return self._context
+                except Exception as exc:
+                    last_error = exc
+                    logger.warning(
+                        "Automation browser launch failed (%s): %s",
+                        extra.get("channel", "bundled-chromium"),
+                        exc,
+                    )
+            if self._playwright:
+                try:
+                    await self._playwright.stop()
+                except Exception:
+                    pass
+                self._playwright = None
+            self._context = None
+            self._is_running = False
+            raise RuntimeError(
+                "Could not launch the automation browser. Install Playwright Chromium "
+                "or use a system with Microsoft Edge/Google Chrome installed. "
+                f"Last error: {last_error}"
             )
-            self._is_running = True
-            logger.info("Launched dedicated automation browser (headless=%s) at %s", headless, profile_dir)
-            return self._context
 
     async def new_page(self, headless_override: bool | None = None) -> Page:
-        """Create and return a new browser page."""
+        """Create and return a new browser page with a sane default timeout."""
         ctx = await self.get_or_launch_context(headless_override=headless_override)
-        return await ctx.new_page()
+        page = await ctx.new_page()
+        page.set_default_timeout(15000)
+        page.set_default_navigation_timeout(30000)
+        return page
 
     async def close(self) -> None:
         """Close browser context and stop playwright."""

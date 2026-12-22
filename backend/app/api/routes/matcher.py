@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, Response, status
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -17,8 +16,10 @@ from app.errors import AppException
 from app.matcher.cover_letter import generate_cover_letter
 from app.matcher.extract import extract_job_profile
 from app.matcher.render import render_and_verify_resume, to_typst_code
+from app.matcher.service import score_job
 from app.matcher.tailor import tailor_resume
 from app.models.job import Job, TailoredResume
+from app.schemas.job import HardGateDetail, ScoreComponents
 
 router = APIRouter(prefix="/matcher", tags=["matcher"])
 
@@ -28,6 +29,32 @@ class TailorResponse(BaseModel):
     resume_pdf_url: str
     cover_letter_pdf_url: Optional[str] = None
     selected_bullet_ids: List[str] = []
+
+
+class ScoreJobResponse(BaseModel):
+    job_id: str
+    status: str
+    match_score: Optional[float] = None
+    match_reasons: List[str] = []
+    components: ScoreComponents
+    hard_gate: HardGateDetail
+    matched_skills: List[str] = []
+    missing_skills: List[str] = []
+
+
+@router.post("/score/{job_id}", response_model=ScoreJobResponse)
+async def rescore_job(job_id: str, db: Session = Depends(get_db)) -> ScoreJobResponse:
+    """Manually re-score one job with the current candidate profile."""
+    job = db.query(Job).filter(Job.id == job_id).first()
+    if not job:
+        raise AppException(
+            code="job_not_found",
+            message=f"Job {job_id} does not exist",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+
+    result = await score_job(db, job, force=True)
+    return ScoreJobResponse(**result)
 
 
 @router.post("/tailor/{job_id}", response_model=TailorResponse)

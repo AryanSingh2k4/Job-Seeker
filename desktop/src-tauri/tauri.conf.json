@@ -12,6 +12,9 @@
   "bundle": {
     "active": true, "targets": ["nsis"],
     "icon": ["icons/icon.ico","icons/icon.png"],
+    "resources": {
+      "resources/worker": "bin/"
+    },
     "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" } }
   }
 }

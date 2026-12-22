@@ -17,7 +17,9 @@ from typing import Any, Callable
 from playwright.async_api import Page
 
 from app.applier.adapters.base import ApplicationSubmissionResult, BaseAdapter
+from app.applier.adapters.common import unconfirmed_result
 from app.applier.captcha import detect_captcha, handle_captcha_challenge
+from app.applier.confirmation import capture_screenshot, capture_submission_evidence
 from app.applier.humanize import human_type
 from app.applier.qa import QAResolver, ScreeningQuestion
 from app.config import get_settings
@@ -68,6 +70,9 @@ class LinkedInAdapter(BaseAdapter):
 
         qa_records: list[dict[str, Any]] = []
         resolver = QAResolver(profile)
+        if submission_mode != "ASSISTED_REVIEW":
+            logger.warning("LinkedIn: autonomous submission is disabled; forcing assisted review")
+            submission_mode = "ASSISTED_REVIEW"
 
         try:
             logger.info("LinkedIn: Starting Easy Apply flow")
@@ -118,18 +123,25 @@ class LinkedInAdapter(BaseAdapter):
                         await approval_event.wait()
 
                     # Click Submit
-                    await submit_btn.first.click()
-                    await page.wait_for_selector("div[data-test-modal-id='post-apply-modal'], .artdeco-inline-feedback", timeout=10000)
+                    if await submit_btn.count() == 0 or not await submit_btn.first.is_visible():
+                        return ApplicationSubmissionResult(
+                            status="FAILED",
+                            failure_stage="FINAL_SUBMIT",
+                            failure_reason="LinkedIn submit button was not found at review step.",
+                            qa_audit_records=qa_records,
+                        )
+                    await submit_btn.first.click(timeout=15000)
 
-                    screenshot_dir = Path("data/screenshots")
-                    screenshot_dir.mkdir(parents=True, exist_ok=True)
-                    screenshot_file = screenshot_dir / "linkedin_submission.png"
-                    await page.screenshot(path=str(screenshot_file))
+                    evidence = await capture_submission_evidence(
+                        page, "LINKEDIN", "linkedin_submission"
+                    )
+                    if not evidence.confirmed or not evidence.receipt:
+                        return unconfirmed_result("LinkedIn", evidence, qa_records)
 
                     return ApplicationSubmissionResult(
                         status="SUBMITTED",
-                        confirmation_receipt="LI-EASYAPPLY-OK",
-                        screenshot_path=str(screenshot_file),
+                        confirmation_receipt=evidence.receipt,
+                        screenshot_path=evidence.screenshot_path,
                         qa_audit_records=qa_records,
                     )
 
@@ -186,11 +198,13 @@ class LinkedInAdapter(BaseAdapter):
 
         except Exception as e:
             logger.error("LinkedIn Easy Apply failed: %s", e)
+            screenshot = await capture_screenshot(page, "linkedin_failure")
             await self._discard_application(page)
             return ApplicationSubmissionResult(
                 status="FAILED",
                 failure_stage="FINAL_SUBMIT",
                 failure_reason=str(e),
+                screenshot_path=screenshot,
                 qa_audit_records=qa_records,
             )
 
