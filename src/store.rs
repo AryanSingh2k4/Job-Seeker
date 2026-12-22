@@ -198,7 +198,7 @@ pub fn action(db: &mut Connection, id: &str, old: &str, new: &str) -> Result<()>
             caps["ats"].as_i64().unwrap_or(40).max(0)
         };
         let global_used: i64 = tx.query_row(
-            "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
+            "SELECT count(*) FROM applications WHERE date(started_at)=date('now') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
             [],
             |r| r.get(0),
         )?;
@@ -207,7 +207,7 @@ pub fn action(db: &mut Connection, id: &str, old: &str, new: &str) -> Result<()>
             "Daily application cap of {global_cap} reached"
         );
         let lane_used: i64 = tx.query_row(
-            "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND (lower(platform) LIKE '%linkedin%')=?1",
+            "SELECT count(*) FROM applications WHERE date(started_at)=date('now') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND (lower(platform) LIKE '%linkedin%')=?1",
             [is_linkedin],
             |r| r.get(0),
         )?;

@@ -371,11 +371,11 @@ fn dashboard(db: &Connection) -> Result<Markup> {
     let cap_li = s["daily_caps"]["linkedin"].as_i64().unwrap_or(0);
     let used_li = count(
         db,
-        "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND lower(platform) LIKE '%linkedin%'",
+        "SELECT count(*) FROM applications WHERE date(started_at)=date('now') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND lower(platform) LIKE '%linkedin%'",
     )?;
     let used_total = count(
         db,
-        "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
+        "SELECT count(*) FROM applications WHERE date(started_at)=date('now') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
     )?;
     let used_ats = (used_total - used_li).max(0);
     let recent = store::jobs(
@@ -399,7 +399,7 @@ fn dashboard(db: &Connection) -> Result<Markup> {
     let mut spark = Vec::with_capacity(12);
     {
         let mut stmt = db.prepare(
-            "SELECT count(*) FROM jobs WHERE date(date_discovered)=date('now','localtime', ?1)",
+            "SELECT count(*) FROM jobs WHERE date(date_discovered,'localtime')=date('now','localtime', ?1)",
         )?;
         for offset in (0..12).rev() {
             let modifier = format!("-{offset} days");
