@@ -902,7 +902,7 @@ fn detail(db: &Connection, id: &str) -> Result<Markup> {
                                 span.score-outof{"/100"}
                             }
                             div.score-copy {
-                                p{"Discovery-stage match score computed locally in Rust from your profile keywords and skills."}
+                                p{"Match score computed locally in Rust or by the connected Python worker from your verified profile."}
                                 small{"The optional Python worker can run full weighted matching with hard gates and component breakdowns."}
                             }
                         }

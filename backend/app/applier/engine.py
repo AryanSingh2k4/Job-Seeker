@@ -141,12 +141,8 @@ class ApplicationEngine:
         return read_system_settings(self.db)
 
     def _autonomous_opt_in(self) -> bool:
-        """Owner toggle lives in the system_settings row (UI writes there)."""
-        from app.config import get_settings
-
-        return bool(self._settings().get("autonomous_opt_in", False)) or bool(
-            get_settings().autonomous_opt_in
-        )
+        """Autonomous submission is coming soon and disabled for now."""
+        return False
 
     def _linkedin_opt_in(self) -> bool:
         from app.config import get_settings
