@@ -15,6 +15,9 @@
     "resources": {
       "resources/worker": "bin/"
     },
-    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" } }
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": { "installerHooks": "windows/installer-hooks.nsh" }
+    }
   }
 }
