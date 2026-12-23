@@ -224,6 +224,7 @@ def start_application(
     job_id: str,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
+    requested_mode: Optional[str] = None,
 ) -> ApplicationStartResponse:
     job = db.query(Job).filter(Job.id == job_id).first()
     if not job:
@@ -240,6 +241,15 @@ def start_application(
     # Autonomous submission is coming soon and disabled: every run starts in
     # assisted review and stops for explicit human approval.
     submission_mode = "ASSISTED_REVIEW"
+
+    # Never promote an explicit assisted request because saved preferences changed.
+    if requested_mode == "assisted":
+        submission_mode = "ASSISTED_REVIEW"
+    elif requested_mode == "autonomous":
+        if submission_mode != "AUTONOMOUS" or (job.match_score or 0) < 95:
+            raise AppException(code="MODE_CHANGED", message="Autonomous mode unavailable. Refresh the job.", status_code=409)
+    elif requested_mode is not None:
+        raise AppException(code="INVALID_MODE", message="Invalid submission mode", status_code=400)
 
     app_id = str(uuid.uuid4())
     app = Application(
