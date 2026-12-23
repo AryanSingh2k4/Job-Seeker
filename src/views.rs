@@ -120,15 +120,17 @@ fn sidebar(active: &str, pending: i64) -> Markup {
         ("applications", "Applications", "history"),
         ("profile", "Profile", "user-round"),
     ];
-    let worker = if partner::enabled() {
-        "worker online"
-    } else {
-        "Local only"
-    };
     html! {
         aside.sidebar aria-label="Sidebar" {
             div.sidebar-head {
                 (ui::brand())
+            }
+            div.sidebar-search-wrap {
+                button.sidebar-search type="button" data-palette-open title="Search (Ctrl+K)" {
+                    (ui::icon("search", "icon"))
+                    span.sidebar-search-label{"Search"}
+                    kbd{"Ctrl K"}
+                }
             }
             nav.sidebar-nav aria-label="Main" {
                 @for (view, label, icon_name) in items {
@@ -141,13 +143,6 @@ fn sidebar(active: &str, pending: i64) -> Markup {
                     }
                 }
             }
-            div.sidebar-search-wrap {
-                button.sidebar-search type="button" data-palette-open title="Search (Ctrl+K)" {
-                    (ui::icon("search", "icon"))
-                    span.sidebar-search-label{"Search"}
-                    kbd{"Ctrl K"}
-                }
-            }
             div.sidebar-footer {
                 button.sidebar-discovery type="button" data-action="discover" {
                     (ui::icon("briefcase","icon"))
@@ -156,16 +151,13 @@ fn sidebar(active: &str, pending: i64) -> Markup {
                     b{"Find jobs " (ui::icon("arrow-up-right","icon icon-sm"))}
                 }
                 div.sidebar-theme {span{"Appearance"} (theme_toggle())}
-                button.telemetry type="button" data-view="settings" data-online=(partner::enabled()) title=(partner::status()) {
-                    span.telemetry-dot {}
-                    span.telemetry-label id="activity"{(worker)}
-                }
 
                 button class=(format!("nav-item{}", if nav_active == "settings" {" active"} else {""})) type="button" data-view="settings" title="Settings" aria-current=[(nav_active == "settings").then_some("page")] {
                     (ui::icon("settings", "icon"))
                     span.nav-label{"Settings"}
                 }
             }
+            div.sidebar-resizer data-sidebar-resizer role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize · double-click to reset" {}
         }
     }
 }
@@ -544,7 +536,7 @@ fn dashboard(db: &Connection, f: &Form, profile: &Profile) -> Result<Markup> {
                 article.panel.panel-glass.live-panel {
                     (ui::section_title("Latest application", Some(html! {
                         span.inline-hints {
-                            span.mini-faint{(tailored) " tailored résumés · " (format!("{avg:.0}")) "s average run"}
+                            span.mini-faint{(tailored) " tailored resumes · " (format!("{avg:.0}")) "s average run"}
                             (ui::chip(if worker {"worker online"} else {"local tracking"}, if worker {"pos"} else {"neutral"}))
                             @if paused > 0 { (ui::chip(&format!("{paused} waiting"), "accent")) }
                         }
@@ -827,7 +819,7 @@ fn detail(db: &Connection, id: &str, review: bool) -> Result<Markup> {
             }
             @if partner::enabled() {
                 (worker_button("score", "Re-score with worker", id, "btn btn-outline btn-sm"))
-                (worker_button("tailor", "Tailor résumé", id, "btn btn-outline btn-sm"))
+                (worker_button("tailor", "Tailor resume", id, "btn btn-outline btn-sm"))
                 @if status == "ready_to_apply" {
                     (worker_button("start", "Fill and pause for review", id, "btn btn-primary btn-sm"))
                 }
@@ -928,11 +920,11 @@ fn detail(db: &Connection, id: &str, review: bool) -> Result<Markup> {
                     @if let Some((fact, letter, pdf, resume_pdf)) = artifact {
                         div.artifact-row {
                             div.artifact-copy {
-                                strong{"Tailored résumé"}
+                                strong{"Tailored resume"}
                                 small{"Fact check · " (fact)}
                             }
                             div.artifact-actions {
-                                (file_button("resume", "View résumé", id, "btn btn-outline.btn-sm"))
+                                (file_button("resume", "View resume", id, "btn btn-outline.btn-sm"))
                                 (ui::chip("PDF", "neutral"))
                             }
                         }
@@ -955,7 +947,7 @@ fn detail(db: &Connection, id: &str, review: bool) -> Result<Markup> {
                             span.icon-badge{(ui::icon("package", "icon"))}
                             div {
                                 strong{"No tailored artifacts yet"}
-                                p{"Approve or tailor this job with the worker to generate a résumé and cover letter."}
+                                p{"Approve or tailor this job with the worker to generate a resume and cover letter."}
                             }
                         }
                     }
@@ -1660,7 +1652,7 @@ fn runs(db: &Connection, f: &Form) -> Result<Markup> {
 }
 
 // ---------------------------------------------------------------------------
-// Profile, onboarding and résumé records
+// Profile, onboarding and resume records
 // ---------------------------------------------------------------------------
 
 fn profile_view(db: &Connection, p: &Profile) -> Result<Markup> {
@@ -1725,7 +1717,7 @@ fn profile_view(db: &Connection, p: &Profile) -> Result<Markup> {
             }
             nav.jump-links aria-label="Profile sections" {
                 button type="button" data-jump="personal"{"Personal details"}
-                button type="button" data-jump="import-fields"{"Import résumé"}
+                button type="button" data-jump="import-fields"{"Import resume"}
                 button type="button" data-jump="records"{"Experience, skills and answers"}
             }
             article.panel.stats-strip {
@@ -1744,7 +1736,7 @@ fn profile_view(db: &Connection, p: &Profile) -> Result<Markup> {
             }
             article.panel.profile-form-panel id="personal" {
                 (ui::section_title("Personal information", Some(html! { span.mini-faint{"Used to fill applications"} })))
-                p.form-intro{"Complete the first seven fields. Review imported résumé text before saving."}
+                p.form-intro{"Complete the first seven fields. Review imported resume text before saving."}
                 form.form-grid data-action="profile" {
                     @for (i, name) in store::PROFILE_FIELDS.iter().enumerate() {
                         @if i == 10 {
@@ -1761,7 +1753,7 @@ fn profile_view(db: &Connection, p: &Profile) -> Result<Markup> {
                     }
                     (resume_keywords(p))
                     label.field-group.span-2.import-field id="import-fields" {
-                        span.field-label{"Import résumé fields"}
+                        span.field-label{"Import resume fields"}
                         input id="resume" class="field file-field" type="file" accept=".pdf,.txt";
                         small.field-hint{"Text is extracted locally from a PDF or UTF-8 file under 5 MB. Review it before saving."}
                     }
@@ -1778,7 +1770,7 @@ fn profile_view(db: &Connection, p: &Profile) -> Result<Markup> {
                 }
             }
             section.records-section id="records" {
-                (ui::section_title("Résumé and answers", Some(html! { span.mini-faint{"Skills, experience, education, projects, certifications and Q&A"} })))
+                (ui::section_title("Resume and answers", Some(html! { span.mini-faint{"Skills, experience, education, projects, certifications and Q&A"} })))
                 (records::show(db, &p.id)?)
             }
         }
@@ -1809,14 +1801,14 @@ fn resume_keywords(p: &Profile) -> Markup {
 }
 
 fn onboarding(p: &Profile) -> Result<Markup> {
-    let steps = ["Résumé", "Contact", "Links", "Preferences"];
+    let steps = ["Resume", "Contact", "Links", "Preferences"];
     let step_icons = ["upload", "shield-check", "user", "settings"];
     Ok(html! {
         div.page.page-narrow.onboarding-page {
             div.onboarding-head {
                 span.eyebrow { span.eyebrow-line {} "First run" }
                 h1.page-title.display{"Set up JobSeeker"}
-                p.page-subtitle{"Import your résumé or start with a blank profile. You can edit everything before saving."}
+                p.page-subtitle{"Import your resume or start with a blank profile. You can edit everything before saving."}
             }
             div.step-rail data-ob-rail {
                 @for (i, step) in steps.iter().enumerate() {
@@ -1833,13 +1825,13 @@ fn onboarding(p: &Profile) -> Result<Markup> {
                 div.ob-step data-ob-step="0" {
                     div.ob-step-head {
                         span.icon-badge {(ui::icon(step_icons[0], "icon"))}
-                        div { strong{"Build your profile"} small{"Your résumé stays on this device. Choose which details to keep."} }
+                        div { strong{"Build your profile"} small{"Your resume stays on this device. Choose which details to keep."} }
                     }
                     div.import-layout {
                         label.dropzone for="resume" {
                             (ui::icon("upload", "icon dropzone-icon"))
                             div.dropzone-copy {
-                                strong{"Choose a résumé"}
+                                strong{"Choose a resume"}
                                 small{"PDF or TXT · Up to 5 MB"}
                             }
                             input id="resume" class="file-input" type="file" accept=".pdf,.txt";
@@ -1922,10 +1914,10 @@ fn onboarding(p: &Profile) -> Result<Markup> {
 fn theme_toggle() -> Markup {
     html! {
         div.theme-toggle role="radiogroup" aria-label="Color theme" {
-            button.theme-option.active type="button" role="radio" aria-checked="true" data-theme-set="dark" aria-label="Dark theme" title="Dark theme" {
+            button.theme-option type="button" role="radio" aria-checked="false" data-theme-set="dark" aria-label="Dark theme" title="Dark theme" {
                 (ui::icon("moon", "icon icon-sm"))
             }
-            button.theme-option type="button" role="radio" aria-checked="false" data-theme-set="light" aria-label="Light theme" title="Light theme" {
+            button.theme-option.active type="button" role="radio" aria-checked="true" data-theme-set="light" aria-label="Light theme" title="Light theme" {
                 (ui::icon("sun", "icon icon-sm"))
             }
         }
@@ -1984,9 +1976,12 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
             div.settings-stack {
                 article.panel.worker-panel data-online=(partner::enabled()) {
                     span.icon-badge {(ui::icon("bot","icon"))}
-                    div {
+                    div.worker-copy {
                         div.panel-title{"Application worker"}
                         p.panel-sub role="status" data-worker-status{(partner::status())}
+                    }
+                    span class=(format!("chip chip-{}", if partner::enabled() {"pos"} else {"neutral"})) data-worker-state {
+                        (if partner::enabled() {"Worker online"} else {"Local only"})
                     }
                 }
                 article.panel.setting-panel.appearance-panel {

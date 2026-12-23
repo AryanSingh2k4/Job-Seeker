@@ -106,7 +106,7 @@ pub fn import_text(encoded: &str) -> Result<String> {
     };
     ensure!(
         !text.trim().is_empty() && text.len() < 500_000 && !text.contains('\0'),
-        "Choose a readable PDF or text résumé"
+        "Choose a readable PDF or text resume"
     );
     Ok(text)
 }
@@ -208,6 +208,10 @@ pub fn mutate(path: &Path, action: &str, f: &Form) -> Result<String> {
         "updates" => {
             webbrowser::open("https://github.com/AryanSingh2k4/Job-Seeker/releases/latest")?;
             return Ok("Opened GitHub Releases for manual updates".into());
+        }
+        "docs" => {
+            webbrowser::open("https://job-seeker-gg.vercel.app/#how")?;
+            return Ok("Opened JobSeeker documentation".into());
         }
         _ => bail!("Unknown action"),
     }

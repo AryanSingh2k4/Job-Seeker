@@ -5,6 +5,59 @@ const { invoke } = window.__TAURI__.core;
 const app = $("#app");
 let current = "home", params = {}, serial = 0, timer;
 
+function appWindow() {
+  try {
+    return window.__TAURI__?.window?.getCurrentWindow?.() || null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function currentWebview() {
+  try {
+    return window.__TAURI__?.webview?.getCurrentWebview?.() || null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function settle(promise) {
+  return Promise.resolve(promise).catch(() => {});
+}
+
+const ZOOM_MIN = 0.7, ZOOM_MAX = 1.5, ZOOM_STEP = 0.1;
+
+function readZoom() {
+  try {
+    const value = parseFloat(localStorage.getItem("js-zoom") || "1");
+    return Number.isFinite(value) ? Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, value)) : 1;
+  } catch (error) {
+    return 1;
+  }
+}
+
+function applyZoom(value, persist) {
+  const zoom = Math.round(Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, value)) * 10) / 10;
+  const webview = currentWebview();
+  const fallback = () => {
+    document.documentElement.style.zoom = zoom === 1 ? "" : String(zoom);
+  };
+  if (webview && webview.setZoom) {
+    try {
+      const result = webview.setZoom(zoom);
+      if (result && result.catch) result.catch(fallback);
+    } catch (error) {
+      fallback();
+    }
+  } else {
+    fallback();
+  }
+  if (persist) {
+    try { localStorage.setItem("js-zoom", String(zoom)); } catch (error) { /* storage unavailable */ }
+  }
+  return zoom;
+}
+
 function notify(text) {
   const bar = $("output");
   bar.textContent = String(text);
@@ -14,7 +67,7 @@ function notify(text) {
 }
 
 function currentTheme() {
-  return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
 }
 
 function syncTheme() {
@@ -43,12 +96,198 @@ function syncSidebar() {
     button.setAttribute("aria-label", label);
     button.title = label;
   });
+  document.querySelectorAll("[data-sidebar-brand]").forEach(button => {
+    const label = collapsed ? "Expand sidebar" : "JobSeeker";
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  });
 }
 
 function toggleSidebar() {
   const collapsed = document.documentElement.classList.toggle("sidebar-collapsed");
   try { localStorage.setItem("js-sidebar", collapsed ? "1" : "0"); } catch (error) { /* storage unavailable */ }
   syncSidebar();
+}
+
+const SIDEBAR_MIN = 180, SIDEBAR_MAX = 360;
+
+function setSidebarWidth(width, persist) {
+  const value = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(width)));
+  document.documentElement.style.setProperty("--sidebar-width", value + "px");
+  if (persist) {
+    try { localStorage.setItem("js-sidebar-width", String(value)); } catch (error) { /* storage unavailable */ }
+  }
+}
+
+function initSidebarResize() {
+  document.addEventListener("pointerdown", event => {
+    const handle = event.target.closest?.("[data-sidebar-resizer]");
+    if (!handle || event.button !== 0) return;
+    if (document.documentElement.classList.contains("sidebar-collapsed")) return;
+    event.preventDefault();
+    const sidebar = handle.closest(".sidebar");
+    if (!sidebar) return;
+    const startX = event.clientX;
+    const startWidth = sidebar.getBoundingClientRect().width;
+    document.documentElement.classList.add("sidebar-resizing");
+    try { handle.setPointerCapture(event.pointerId); } catch (error) { /* pointer capture unavailable */ }
+    const move = e => setSidebarWidth(startWidth + e.clientX - startX, false);
+    const up = () => {
+      document.documentElement.classList.remove("sidebar-resizing");
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      setSidebarWidth(sidebar.getBoundingClientRect().width, true);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  });
+  document.addEventListener("dblclick", event => {
+    if (!event.target.closest?.("[data-sidebar-resizer]")) return;
+    document.documentElement.style.removeProperty("--sidebar-width");
+    try { localStorage.removeItem("js-sidebar-width"); } catch (error) { /* storage unavailable */ }
+  });
+}
+
+function closeAppMenu() {
+  const menu = $("#app-menu");
+  const toggle = $("[data-menu-toggle]");
+  if (menu) menu.hidden = true;
+  if (toggle) toggle.setAttribute("aria-expanded", "false");
+}
+
+function openAppMenu() {
+  const menu = $("#app-menu");
+  const toggle = $("[data-menu-toggle]");
+  if (!menu) return;
+  menu.hidden = false;
+  if (toggle) toggle.setAttribute("aria-expanded", "true");
+  const first = menu.querySelector(".app-menu-item");
+  if (first) first.focus({ preventScroll: true });
+}
+
+async function handleMenuAction(action) {
+  const win = appWindow();
+  closeAppMenu();
+  if (action === "zoom-in") return applyZoom(readZoom() + ZOOM_STEP, true);
+  if (action === "zoom-out") return applyZoom(readZoom() - ZOOM_STEP, true);
+  if (action === "zoom-actual") return applyZoom(1, true);
+  if (action === "toggle-sidebar") return toggleSidebar();
+  if (action === "settings") return show("settings");
+  if (action === "updates" || action === "docs") {
+    try {
+      notify(await invoke("change", { action, fields: {} }));
+    } catch (error) {
+      notify(error);
+    }
+    return;
+  }
+  if (!win) return;
+  if (action === "reset-size") {
+    try {
+      if (win.unmaximize) await win.unmaximize();
+      const LogicalSize = window.__TAURI__?.dpi?.LogicalSize;
+      const size = LogicalSize ? new LogicalSize(1240, 800) : { type: "Logical", width: 1240, height: 800 };
+      await win.setSize(size);
+      await win.center();
+    } catch (error) {
+      notify(error);
+    }
+    return;
+  }
+  if (action === "toggle-fullscreen") {
+    try {
+      const full = win.isFullscreen ? await win.isFullscreen() : false;
+      await win.setFullscreen(!full);
+    } catch (error) {
+      notify(error);
+    }
+    return;
+  }
+  if (action === "minimize") return settle(win.minimize());
+  if (action === "maximize") return settle(win.toggleMaximize());
+  if (action === "close") return settle(win.close());
+}
+
+function initWindowChrome() {
+  const win = appWindow();
+  const bar = $(".window-bar");
+  if (bar) {
+    bar.addEventListener("dblclick", event => {
+      if (event.target.closest("button") || !win) return;
+      settle(win.toggleMaximize());
+    });
+  }
+  document.addEventListener("click", event => {
+    const button = event.target.closest("[data-window-action]");
+    if (!button || !win) return;
+    const action = button.dataset.windowAction;
+    if (action === "minimize") settle(win.minimize());
+    else if (action === "maximize") settle(win.toggleMaximize());
+    else if (action === "close") settle(win.close());
+  });
+  document.querySelectorAll("[data-resize]").forEach(handle => {
+    handle.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || !win) return;
+      event.preventDefault();
+      settle(win.startResizeDragging(handle.dataset.resize));
+    });
+  });
+  if (win && win.isMaximized) {
+    const syncMaximized = async () => {
+      try {
+        const maximized = await win.isMaximized();
+        const button = $('[data-window-action="maximize"]');
+        if (!button) return;
+        const label = maximized ? "Restore" : "Maximize";
+        button.title = label;
+        button.setAttribute("aria-label", label);
+        button.classList.toggle("is-maximized", maximized);
+      } catch (error) { /* window state unavailable */ }
+    };
+    settle(syncMaximized());
+    if (win.onResized) settle(win.onResized(() => { syncMaximized(); }));
+  }
+  const menu = $("#app-menu");
+  const menuToggle = $("[data-menu-toggle]");
+  if (menu && menuToggle) {
+    menuToggle.addEventListener("click", event => {
+      event.stopPropagation();
+      if (menu.hidden) openAppMenu();
+      else closeAppMenu();
+    });
+    menu.addEventListener("click", event => {
+      const item = event.target.closest("[data-menu-action]");
+      if (item) handleMenuAction(item.dataset.menuAction);
+    });
+    document.addEventListener("click", event => {
+      if (menu.hidden) return;
+      if (menu.contains(event.target) || menuToggle.contains(event.target)) return;
+      closeAppMenu();
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !menu.hidden) {
+        closeAppMenu();
+        menuToggle.focus();
+      }
+    });
+  }
+  document.addEventListener("keydown", event => {
+    if (event.altKey) return;
+    if ((event.ctrlKey || event.metaKey) && ["=", "+", "-", "0"].includes(event.key)) {
+      event.preventDefault();
+      if (event.key === "0") handleMenuAction("zoom-actual");
+      else if (event.key === "-") handleMenuAction("zoom-out");
+      else handleMenuAction("zoom-in");
+      return;
+    }
+    if (event.key === "F11") {
+      event.preventDefault();
+      handleMenuAction("toggle-fullscreen");
+    }
+  });
+  applyZoom(readZoom(), false);
 }
 
 function syncChrome() {
@@ -329,6 +568,10 @@ document.addEventListener("click", async event => {
     if (dialog) dialog.close();
     return;
   }
+  if (button.matches("[data-sidebar-brand]")) {
+    if (document.documentElement.classList.contains("sidebar-collapsed")) return toggleSidebar();
+    return;
+  }
   if (button.matches("[data-sidebar-toggle]")) return toggleSidebar();
   if (button.matches("[data-theme-set]")) return setTheme(button.dataset.themeSet);
   if (button.matches("[data-detail-tab]")) return activateDetailTab(button);
@@ -402,7 +645,7 @@ async function reviewResume(form, draft) {
     body.append(group);
     choices.push({box, input, field});
   }
-  if (!choices.length) return notify("No new résumé fields detected.");
+  if (!choices.length) return notify("No new resume fields detected.");
   function updateCount() {
     const selected = choices.filter(({box}) => box.checked).length;
     $("#selection-count").textContent = selected + " of " + choices.length + " selected";
@@ -487,22 +730,18 @@ window.__TAURI__.event.listen("worker-status", ({payload}) => {
   const [message, online] = payload;
   if (status) status.textContent = message;
   for (const item of app.querySelectorAll("[data-online]")) item.dataset.online = String(online);
-  const indicator = $(".telemetry");
-  if (indicator) indicator.title = message;
-  const activity = $("#activity");
-  if (activity && activity.textContent !== "Checking boards…") activity.textContent = online ? "Worker online" : "Local only";
+  for (const item of app.querySelectorAll("[data-worker-state]")) {
+    item.textContent = online ? "Worker online" : "Local only";
+    item.classList.toggle("chip-pos", Boolean(online));
+    item.classList.toggle("chip-neutral", !online);
+  }
   if (["profile", "onboarding", "settings"].includes(current) || $("dialog[open]") || app.querySelector("form:focus-within")) return;
   show(current, params, true);
 }).catch(notify);
 
-window.__TAURI__.event.listen("discovery-started", () => {
-  const activity = $("#activity");
-  if (activity) activity.textContent = "Checking boards…";
-}).catch(notify);
+window.__TAURI__.event.listen("discovery-started", () => {}).catch(notify);
 
 window.__TAURI__.event.listen("discovery-finished", ({ payload }) => {
-  const activity = $("#activity");
-  if (activity) activity.textContent = activity.parentElement.dataset.online === "true" ? "Worker online" : "Local only";
   notify(payload);
   const palette = $("#actions");
   if (["dashboard", "jobs", "runs"].includes(current) && !(palette && palette.open) && !app.contains(document.activeElement)) {
@@ -510,5 +749,7 @@ window.__TAURI__.event.listen("discovery-finished", ({ payload }) => {
   }
 }).catch(notify);
 
+initSidebarResize();
+initWindowChrome();
 syncChrome();
 show("home");

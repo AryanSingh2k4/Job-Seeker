@@ -29,6 +29,10 @@ pub fn icon(name: &str, class: &str) -> Markup {
         }
         "search" => r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#,
         "chevrons-left" => r#"<path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/>"#,
+        "panel-left" => r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>"#,
+        "panel-left-open" => {
+            r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/>"#
+        }
         "chevron-right" => r#"<path d="m9 18 6-6-6-6"/>"#,
         "chevron-down" => r#"<path d="m6 9 6 6 6-6"/>"#,
         "activity" => r#"<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>"#,
@@ -144,7 +148,7 @@ pub fn icon(name: &str, class: &str) -> Markup {
     ))
 }
 
-/// The compact JobSeeker mark used in the collapsed sidebar.
+/// The JobSeeker mark used in the sidebar and title bar.
 pub fn logo() -> Markup {
     PreEscaped(
         r#"<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 28 28" width="28" height="28" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="js-mark" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" class="logo-stop-a"/><stop offset="100%" class="logo-stop-b"/></linearGradient></defs><rect width="28" height="28" rx="9" fill="url(#js-mark)"/><rect x="5" y="5" width="18" height="18" rx="5" class="logo-inner"/><circle cx="14" cy="14" r="3" class="logo-dot"/></svg></span>"#
@@ -154,10 +158,13 @@ pub fn logo() -> Markup {
 
 pub fn brand() -> Markup {
     html! {
-        button.brand type="button" data-sidebar-toggle aria-label="Collapse sidebar" title="Collapse sidebar" {
+        button.brand type="button" data-sidebar-brand aria-label="JobSeeker" title="JobSeeker" {
             (logo())
             span.brand-name.display{"JobSeeker"}
-            span.sidebar-toggle-icon {(icon("chevrons-left", "icon"))}
+        }
+        button.sidebar-toggle type="button" data-sidebar-toggle aria-label="Collapse sidebar" title="Collapse sidebar" {
+            span.sidebar-toggle-glyph.collapse {(icon("panel-left", "icon"))}
+            span.sidebar-toggle-glyph.expand {(icon("panel-left-open", "icon"))}
         }
     }
 }
