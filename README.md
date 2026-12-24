@@ -19,6 +19,7 @@ The application embeds its desktop UI (`desktop/ui`, with screens rendered from 
 ## Verify and package
 
 ```sh
+cargo fmt --all -- --check
 cargo test --locked --workspace
 cargo build --locked --release -p jobseeker
 ```
