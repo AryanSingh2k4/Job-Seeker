@@ -145,9 +145,7 @@ class LeverAdapter(BaseAdapter):
                         fast_mode=fast_mode,
                     )
 
-            if submission_mode == "ASSISTED_REVIEW" and approval_event is not None:
-                logger.info("Lever: Pausing for review approval...")
-                await approval_event.wait()
+            await self.wait_for_review(approval_event)
 
             clicked = await click_first(
                 page,

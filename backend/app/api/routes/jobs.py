@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
 import uuid
+from datetime import datetime
 from typing import List, Optional
+
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
-from sqlalchemy import desc, select
+from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.api.deps import PaginationParams, get_db
+from app.crawler.registry import all_companies
 from app.crawler.service import run_crawler_sweep
-from app.scheduler import _companies_crawled_today, _load_crawl_settings
 from app.errors import AppException
-from app.models.job import Job
+from app.models.job import Job, available_job
 from app.models.settings import AppSetting
+from app.scheduler import _companies_crawled_today, _load_crawl_settings
 from app.schemas.job import (
-    HardGateDetail,
     JobActionRequest,
     JobActionResponse,
     JobCrawlRequest,
@@ -30,7 +31,6 @@ from app.schemas.job import (
     ParsedJobProfile,
     SalaryInfo,
     ScoreBreakdown,
-    ScoreComponents,
     TailoredArtifactSummary,
 )
 
@@ -89,9 +89,9 @@ def list_jobs(
         query = query.filter(Job.workplace_type == "remote")
 
     if sort == "freshness":
-        query = query.order_by(desc(Job.date_discovered))
+        query = query.order_by(desc(Job.date_discovered), Job.id)
     else:
-        query = query.order_by(desc(Job.match_score), desc(Job.date_discovered))
+        query = query.order_by(desc(Job.match_score), desc(Job.date_discovered), Job.id)
 
     total = query.count()
     items = query.offset(pagination.offset).limit(pagination.page_size).all()
@@ -106,71 +106,66 @@ def list_jobs(
 
 @router.post("/crawl", response_model=JobCrawlResponse)
 def trigger_crawl(
+    background_tasks: BackgroundTasks,
     payload: Optional[JobCrawlRequest] = None,
-    background_tasks: BackgroundTasks = BackgroundTasks(),
     db: Session = Depends(get_db),
 ) -> JobCrawlResponse:
     sweep_id = str(uuid.uuid4())
     sources = payload.sources if payload else None
-    interval_min, daily_cap = _load_crawl_settings(db)
+    _, daily_cap = _load_crawl_settings(db)
     remaining = max(0, daily_cap - _companies_crawled_today(db))
     if remaining == 0:
-        from app.errors import AppException
-        raise AppException("cap_reached", 409, f"Daily crawl cap reached ({daily_cap} companies)", {})
-    background_tasks.add_task(run_crawler_sweep, db, sources, remaining)
+        raise AppException("cap_reached", f"Daily crawl cap reached ({daily_cap} companies)", 409)
+    background_tasks.add_task(run_crawler_sweep, db, sources, remaining, sweep_id=sweep_id)
     return JobCrawlResponse(started=True, sweep_id=sweep_id)
 
 
 @router.get("/sources", response_model=List[JobSourceItem])
 def list_sources(db: Session = Depends(get_db)) -> List[JobSourceItem]:
-    setting = db.query(AppSetting).filter(AppSetting.key == "company_sources").first()
-    if not setting:
-        return [
-            JobSourceItem(company="stripe", providers=["greenhouse"], enabled=True),
-            JobSourceItem(company="figma", providers=["lever"], enabled=True),
-        ]
-    data = json.loads(setting.value)
-    return [JobSourceItem(**item) for item in data]
+    return [JobSourceItem(**item) for item in all_companies(db)]
+
+
+def _save_source(db: Session, item: dict) -> None:
+    setting = db.get(AppSetting, "company_sources")
+    if setting is None:
+        setting = AppSetting(key="company_sources", value=[])
+        db.add(setting)
+    sources = json.loads(setting.value) if isinstance(setting.value, str) else setting.value
+    sources = [s for s in sources if s["company"].lower() != item["company"].lower()]
+    setting.value = json.dumps([*sources, item])
+    db.commit()
+
 
 @router.post("/sources", response_model=JobSourceItem)
 def add_source(payload: JobSourceCreate, db: Session = Depends(get_db)) -> JobSourceItem:
-    setting = db.query(AppSetting).filter(AppSetting.key == "company_sources").first()
-    sources = []
-    if setting:
-        sources = json.loads(setting.value)
+    from re import fullmatch
 
-    providers = []
-    if payload.greenhouse_token:
-        providers.append("greenhouse")
-    if payload.lever:
-        providers.append("lever")
-    if payload.ashby:
-        providers.append("ashby")
-    if payload.workday:
-        providers.append("workday")
-
-    item = {"company": payload.company.lower().strip(), "providers": providers, "enabled": True}
-    sources = [s for s in sources if s["company"] != item["company"]]
-    sources.append(item)
-
-    if not setting:
-        setting = AppSetting(key="company_sources", value=json.dumps(sources))
-        db.add(setting)
-    else:
-        setting.value = json.dumps(sources)
-
-    db.commit()
+    name = payload.company.strip()
+    tokens = {k: v.strip() for k, v in payload.model_dump(exclude={"company"}).items() if v}
+    if not name or len(name) > 120 or not tokens or any(
+        not fullmatch(r"[A-Za-z0-9_-]{1,120}", token) for token in tokens.values()
+    ):
+        raise AppException("validation_error", "Enter a company and valid board tokens", 422)
+    existing = next((s for s in all_companies(db) if s["company"].lower() == name.lower()), {})
+    item = {"company": name, **existing, **tokens, "enabled": True}
+    item["providers"] = [
+        key.removesuffix("_token")
+        for key in ("greenhouse_token", "lever", "ashby", "workday")
+        if item.get(key)
+    ]
+    _save_source(db, item)
     return JobSourceItem(**item)
+
 
 @router.delete("/sources/{company}", status_code=status.HTTP_200_OK)
 def delete_source(company: str, db: Session = Depends(get_db)) -> dict:
-    setting = db.query(AppSetting).filter(AppSetting.key == "company_sources").first()
-    if setting:
-        sources = json.loads(setting.value)
-        sources = [s for s in sources if s["company"].lower() != company.lower()]
-        setting.value = json.dumps(sources)
-        db.commit()
+    # Retain a disabled override so a bundled board cannot reappear on restart.
+    for item in all_companies(db):
+        if item["company"].lower() == company.lower():
+            _save_source(db, {**item, "enabled": False})
+            break
     return {"status": "ok", "deleted": company}
+
 
 @router.get("/{id}", response_model=JobDetail)
 def get_job(id: str, db: Session = Depends(get_db)) -> JobDetail:
@@ -192,16 +187,17 @@ def get_job(id: str, db: Session = Depends(get_db)) -> JobDetail:
         except Exception:
             pass
 
-    # Score breakdown
+    # Local keyword scores have no advanced component breakdown.
     score_breakdown = None
-    if job.match_score is not None:
+    meta = job.job_metadata or {}
+    if job.match_score is not None and meta.get("worker_scored") and meta.get("hard_gate") and meta.get("score_components"):
         score_breakdown = ScoreBreakdown(
             final=job.match_score,
-            hard_gate=HardGateDetail(passed=True, reasons=[]),
-            components=ScoreComponents(s_req=0.9, s_pref=0.8, s_vec=0.85, s_llm=0.85, s_exp=1.0),
-            matched_skills=job.skills_required or [],
-            missing_skills=[],
-            degraded=False,
+            hard_gate=meta["hard_gate"],
+            components=meta["score_components"],
+            matched_skills=meta.get("matched_skills", []),
+            missing_skills=meta.get("missing_skills", []),
+            degraded=meta.get("degraded", False),
         )
 
     # Tailored artifacts (latest verified resume for this job)
@@ -210,11 +206,11 @@ def get_job(id: str, db: Session = Depends(get_db)) -> JobDetail:
     for tr in sorted(job.tailored_resumes, key=lambda t: t.created_at or datetime.min, reverse=True):
         latest_resume = tr
         break
-    if latest_resume is not None:
+    if latest_resume is not None and latest_resume.fact_check_status == "PASSED":
         tailored = TailoredArtifactSummary(
             resume_pdf_url=f"/api/v1/matcher/resume/{job.id}",
             cover_letter_txt=f"/api/v1/matcher/cover-letter/{job.id}?format=txt",
-            cover_letter_pdf_url=f"/api/v1/matcher/cover-letter/{job.id}?format=pdf",
+            cover_letter_pdf_url=f"/api/v1/matcher/cover-letter/{job.id}?format=pdf" if latest_resume.cover_letter_pdf_path else None,
             fact_check_status=latest_resume.fact_check_status or "PASSED",
             created_at=latest_resume.created_at or job.date_discovered,
         )
@@ -239,25 +235,18 @@ def job_action(id: str, payload: JobActionRequest, db: Session = Depends(get_db)
         )
 
     action = payload.action.lower()
-    if action == "approve":
-        # score band decides the review lane; both bands stage as ready_to_apply
-        job.status = "ready_to_apply"
-    elif action == "skip":
-        job.status = "skipped"
-    elif action == "archive":
-        job.status = "archived"
-    elif action == "tailor":
-        job.status = "tailoring"
+    transitions = {"approve": "ready_to_apply", "skip": "skipped", "archive": "archived", "tailor": "tailoring"}
+    if action not in transitions:
+        raise AppException("validation_error", f"Unknown action: {payload.action}", 400)
+    meta = dict(job.job_metadata or {})
+    if action == "skip":
+        meta["manual_skip"] = True
     else:
-        raise AppException(
-            code="validation_error",
-            message=f"Unknown action: {payload.action}",
-            status_code=status.HTTP_400_BAD_REQUEST,
-        )
-
+        meta.pop("manual_skip", None)
+    changed = db.query(Job).filter(
+        Job.id == id, Job.status == job.status, available_job()
+    ).update({Job.status: transitions[action], Job.job_metadata: meta}, synchronize_session=False)
+    if not changed:
+        raise AppException("invalid_state", "Job changed or already has an application", 409)
     db.commit()
-    return JobActionResponse(id=job.id, status=job.status)
-
-
-
-
+    return JobActionResponse(id=id, status=transitions[action])

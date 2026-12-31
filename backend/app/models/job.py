@@ -97,3 +97,12 @@ class TailoredResume(Base):
     applications = relationship("Application", back_populates="tailored_resume")
 
     __table_args__ = (Index("idx_tailored_job", "job_id"),)
+
+
+def available_job():
+    """SQL condition shared by job decisions and atomic application reservations."""
+    from app.models.application import Application
+
+    return Job.status.notin_(("applied", "applying", "tailoring")) & ~Job.applications.any(
+        Application.status.notin_(("FAILED", "CANCELLED", "ABORTED", "DISCARDED", "BLOCKED", "CAPTCHA_BLOCKED"))
+    )

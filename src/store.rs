@@ -179,7 +179,9 @@ pub fn jobs(db: &Connection, f: &Filter) -> Result<Vec<Job>> {
 /// preserving the standalone desktop state for discovered/scored jobs.
 pub fn invalidate_worker_scores(db: &Connection) -> Result<usize> {
     let changed = db.execute(
-        "UPDATE jobs SET status = CASE WHEN status='skipped' THEN 'score_queued' ELSE status END, metadata = json_set(COALESCE(NULLIF(metadata,''),'{}'), '$.worker_scored', json('false'), '$.needs_rescore', json('true')) WHERE status IN ('discovered','scored','skipped','score_queued')",
+        "UPDATE jobs SET status = CASE WHEN status='skipped' THEN 'score_queued' ELSE status END, metadata = json_set(COALESCE(NULLIF(metadata,''),'{}'), '$.worker_scored', json('false'), '$.needs_rescore', json('true')) WHERE status IN ('discovered','scored','score_queued')
+         OR (status='skipped' AND json_extract(metadata,'$.worker_scored')=1
+             AND coalesce(json_extract(metadata,'$.manual_skip'),0)=0)",
         [],
     )?;
     Ok(changed)
@@ -194,7 +196,13 @@ pub fn action(db: &mut Connection, id: &str, old: &str, new: &str) -> Result<()>
         "Invalid action"
     );
     let tx = db.transaction()?;
-    ensure!(tx.execute("UPDATE jobs SET status=? WHERE id=? AND status=? AND status NOT IN ('applied','applying','tailoring') AND NOT EXISTS (SELECT 1 FROM applications WHERE job_id=jobs.id AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED'))",params![new,id,old])?==1,"Job changed or has an active or submitted application");
+    ensure!(tx.execute("UPDATE jobs SET status=? WHERE id=? AND status=? AND status NOT IN ('applied','applying','tailoring') AND NOT EXISTS (SELECT 1 FROM applications WHERE job_id=jobs.id AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED','BLOCKED','CAPTCHA_BLOCKED'))",params![new,id,old])?==1,"Job changed or has an active or submitted application");
+    tx.execute(
+        "UPDATE jobs SET metadata = CASE WHEN status='skipped'
+         THEN json_set(metadata,'$.manual_skip',json('true'))
+         ELSE json_remove(metadata,'$.manual_skip') END WHERE id=?",
+        [id],
+    )?;
     if new == "applied" {
         let source: String =
             tx.query_row("SELECT source FROM jobs WHERE id=?", [id], |r| r.get(0))?;
@@ -208,7 +216,7 @@ pub fn action(db: &mut Connection, id: &str, old: &str, new: &str) -> Result<()>
             caps["ats"].as_i64().unwrap_or(40).max(0)
         };
         let global_used: i64 = tx.query_row(
-            "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
+            "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED','BLOCKED','CAPTCHA_BLOCKED')",
             [],
             |r| r.get(0),
         )?;
@@ -217,7 +225,7 @@ pub fn action(db: &mut Connection, id: &str, old: &str, new: &str) -> Result<()>
             "Daily application cap of {global_cap} reached"
         );
         let lane_used: i64 = tx.query_row(
-            "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND (lower(platform) LIKE '%linkedin%')=?1",
+            "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED','BLOCKED','CAPTCHA_BLOCKED') AND (lower(platform) LIKE '%linkedin%')=?1",
             [is_linkedin],
             |r| r.get(0),
         )?;

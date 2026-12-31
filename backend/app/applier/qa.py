@@ -15,7 +15,6 @@ import difflib
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any
 
 from app.llm.router import TaskKind, complete
 from app.schemas.profile import CandidateProfileOut
@@ -24,6 +23,9 @@ logger = logging.getLogger(__name__)
 
 # Patterns for High-Stakes Screening Questions (Non-negotiable gate)
 HIGH_STAKES_PATTERNS = [
+    re.compile(r"\bsponsor(?:ship)?\b|\bvisa\b|\bcitizen(?:ship)?\b|work eligibility", re.IGNORECASE),
+    re.compile(r"\byears?\b.*\bexperience\b|\btotal years\b", re.IGNORECASE),
+    re.compile(r"\b(consent|agree|certify|attest|acknowledge)\b", re.IGNORECASE),
     re.compile(r"authorized\s+to\s+work|legally\s+authorized|work\s+authorization|right\s+to\s+work", re.IGNORECASE),
     re.compile(r"require\s+(visa\s+)?sponsorship|sponsor\s*(now|in\s+the\s+future)|future\s+sponsorship", re.IGNORECASE),
     re.compile(r"criminal|convicted|felony|misdemeanor|background\s+check", re.IGNORECASE),
@@ -118,11 +120,18 @@ class QAResolver:
 
     async def resolve(self, q: ScreeningQuestion) -> QAResolution:
         """Resolve answer with Tier 1 deterministic router, then Tier 2 LLM fallback."""
-        high_stakes = is_high_stakes_question(q.text)
+        label = " ".join((q.text, q.name, q.field_id)).replace("_", " ")
+        high_stakes = is_high_stakes_question(label)
 
         # --- Tier 1: Deterministic Router ---
         tier1_ans = self._resolve_deterministic(q)
-        if tier1_ans is not None:
+        if tier1_ans and high_stakes and q.options:
+            # Fuzzy matches can map an answer to its opposite (e.g. "not authorized").
+            def normalized(value: str) -> str:
+                return re.sub(r"[\s._-]", "", value.casefold())
+
+            tier1_ans = next((o for o in q.options if normalized(o) == normalized(tier1_ans)), None)
+        if tier1_ans:
             snapped = snap_option(tier1_ans, q.options) if q.options else tier1_ans
             return QAResolution(
                 question_text=q.text,
@@ -135,6 +144,8 @@ class QAResolver:
 
         # --- High-Stakes Gate ---
         # High-stakes questions must NEVER be guessed by an LLM!
+        if not high_stakes and re.search(r"hear about us|referral|\bsource\b", label, re.IGNORECASE):
+            return QAResolution(q.text, "", "UNRESOLVED", 0.0, False)
         if high_stakes:
             logger.warning(
                 "High-stakes question '%s' could not be resolved from verified profile. Halting.",
@@ -178,33 +189,55 @@ class QAResolver:
         id_lower = q.field_id.lower()
         combined = f"{text_lower} {name_lower} {id_lower}"
 
-        # 1. Work authorization
+        combined = combined.replace("_", " ")
+        if re.search(r"\b(consent|agree|certify|attest|acknowledge)\b", combined):
+            return None
+        for answer in self.profile.qa:
+            if (answer.source == "USER_VERIFIED"
+                    and answer.question_canonical.strip().casefold() == q.text.strip().casefold()):
+                return answer.answer_value
+
         if re.search(r"authorized\s+to\s+work|legally\s+authorized|work\s+authorization", combined):
-            auth_val = (self.profile.work_authorization or "").lower()
-            if "citizen" in auth_val or "permanent" in auth_val or "authorized" in auth_val:
-                return "us_citizen" if any("us_citizen" in o.lower() for o in q.options) else "Yes"
-            if "visa" in auth_val:
-                return "us_work_visa" if any("us_work_visa" in o.lower() for o in q.options) else "Yes"
-            return "Yes"
+            auth = re.sub(r"[._]", "", self.profile.work_authorization.lower().replace("_", " ")).strip()
+            if re.search(r"\b(not|without|except|sponsorship|sponsor)\b", combined):
+                return None
+            # Never infer citizenship from a residence permit or an unfamiliar label.
+            us_options = {
+                "us citizen": "us_citizen", "united states citizen": "us_citizen",
+                "us permanent resident": "us_permanent_resident",
+                "us work visa": "us_work_visa", "us work visa (h-1b)": "us_work_visa",
+            }
+            value = us_options.get(auth)
+            if not value:
+                return None
+            if re.search(r"\bin\s+", text_lower) and not re.search(
+                r"\bin\s+(?:the\s+)?(?:united states|u\.?s\.?a?)\b", text_lower
+            ):
+                return None
+            if any(re.sub(r"[\s._-]", "", o.lower()) == value.replace("_", "") for o in q.options):
+                return value
+            return "Yes" if re.search(r"\b(united states|u\.?s\.?a?)\b", text_lower) else None
 
-        # 2. Sponsorship
         if re.search(r"require\s+(visa\s+)?sponsorship|sponsor\s*(now|in\s+the\s+future)", combined):
-            return "yes" if self.profile.requires_sponsorship else "no"
+            if re.search(r"\b(not|without)\b", combined):
+                return None
+            needed = self.profile.requires_sponsorship or (
+                "future" in combined and self.profile.requires_future_sponsorship
+            )
+            return "yes" if needed else "no"
 
-        # 3. Years of experience (Specific skills or general)
-        skill_match = re.search(r"years\s+of\s+(?:professional\s+)?([a-z0-9#\+\.\s]+?)(?:\s+experience|\s*\?)", combined)
+        skill_match = re.search(r"years\s+of\s+(?:professional\s+)?(.+?)\s+experience\b", text_lower)
         if skill_match:
-            skill_target = skill_match.group(1).strip().lower()
-            # Search candidate skills
-            for s in getattr(self.profile, "skills", []):
-                s_name = (getattr(s, "canonical_name", None) or getattr(s, "name", "")).lower()
-                if s_name and (s_name in skill_target or skill_target in s_name):
-                    years = getattr(s, "years_of_experience", None) or getattr(s, "years_experience", None) or 5
-                    return str(int(years))
-            return "5"
+            target = skill_match.group(1).strip()
+            for skill in self.profile.skills:
+                if target in {name.strip().lower() for name in [skill.canonical_name, *skill.aliases]}:
+                    if skill.proficiency == "unspecified":
+                        return None
+                    return f"{skill.years_of_experience:g}"
+            return None
 
-        if re.search(r"years\s+of\s+(?:professional\s+)?experience|total\s+years", combined):
-            return "5"
+        if is_high_stakes_question(combined):
+            return None
 
         # 4. Relocation
         if re.search(r"relocate|relocation", combined):
@@ -214,25 +247,6 @@ class QAResolver:
             if "no" in pref or "remote" in pref:
                 return "no"
             return "yes"
-
-        # 5. Clearance
-        if re.search(r"security\s+clearance", combined):
-            return "no"  # Default unless profile specifies
-
-        # 6. How did you hear about us?
-        if re.search(r"hear\s+about\s+us|referral|source", combined):
-            if any("company website" in o.lower() for o in q.options):
-                return "Company website"
-            if any("linkedin" in o.lower() for o in q.options):
-                return "LinkedIn"
-            if any("job board" in o.lower() for o in q.options):
-                return "Job board"
-            return "Company website"
-
-        # 7. Consent / Certification checkboxes
-        if q.field_type == "checkbox":
-            if re.search(r"consent|agree|certify|accurate|truthful", combined):
-                return "true"
 
         # 8. Standard personal fields
         parts = self.profile.full_name.split()
@@ -266,7 +280,7 @@ Options available: {q.options}
 
 Candidate Summary:
 Name: {self.profile.full_name}
-Title: {(self.profile.target_preferences or {}).get('target_titles', ['Software Engineer'])[0] if (self.profile.target_preferences or {}).get('target_titles') else 'Software Engineer'}
+Target titles: {self.profile.target_preferences.get('target_titles', [])}
 Skills: {[s.canonical_name for s in self.profile.skills]}
 Experiences: {[e.company_name + ': ' + e.role_title for e in self.profile.work_experiences]}
 

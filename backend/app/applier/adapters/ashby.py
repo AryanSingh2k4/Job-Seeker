@@ -136,9 +136,7 @@ class AshbyAdapter(BaseAdapter):
                     except Exception:
                         pass
 
-            if submission_mode == "ASSISTED_REVIEW" and approval_event is not None:
-                logger.info("Ashby: Pausing for review approval...")
-                await approval_event.wait()
+            await self.wait_for_review(approval_event)
 
             clicked = await click_first(
                 page,

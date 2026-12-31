@@ -24,8 +24,8 @@ from app.applier.humanize import human_type
 from app.applier.qa import QAResolver, ScreeningQuestion
 from app.config import get_settings
 from app.errors import AppException
-from app.system_settings import read_system_settings
 from app.schemas.profile import CandidateProfileOut
+from app.system_settings import read_system_settings
 
 logger = logging.getLogger(__name__)
 
@@ -119,8 +119,7 @@ class LinkedInAdapter(BaseAdapter):
 
                 if await review_header.count() > 0 or await submit_btn.count() > 0:
                     logger.info("LinkedIn: Review step reached. Halting for mandatory Assisted Review.")
-                    if approval_event is not None:
-                        await approval_event.wait()
+                    await self.wait_for_review(approval_event)
 
                     # Click Submit
                     if await submit_btn.count() == 0 or not await submit_btn.first.is_visible():
