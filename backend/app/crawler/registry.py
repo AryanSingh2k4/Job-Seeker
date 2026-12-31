@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
+
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -28,8 +28,8 @@ def load_registry_seed() -> List[Dict[str, Any]]:
     return []
 
 
-def get_active_companies(db: Session) -> List[Dict[str, Any]]:
-    """Return all active company sources, combining seed with DB additions/overrides."""
+def all_companies(db: Session) -> List[Dict[str, Any]]:
+    """Return all company sources, combining seed with DB additions/overrides."""
     seed_companies = load_registry_seed()
     seed_map = {c["company"].lower(): c for c in seed_companies}
 
@@ -37,7 +37,7 @@ def get_active_companies(db: Session) -> List[Dict[str, Any]]:
     row = db.query(AppSetting).filter(AppSetting.key == "company_sources").first()
     if row and row.value:
         try:
-            custom_sources = json.loads(row.value)
+            custom_sources = json.loads(row.value) if isinstance(row.value, str) else row.value
             for cs in custom_sources:
                 cname = cs.get("company", "").lower()
                 if cname:
@@ -46,3 +46,7 @@ def get_active_companies(db: Session) -> List[Dict[str, Any]]:
             logger.error("Failed to parse custom company_sources: %s", exc)
 
     return list(seed_map.values())
+
+
+def get_active_companies(db: Session) -> List[Dict[str, Any]]:
+    return [item for item in all_companies(db) if item.get("enabled", True)]

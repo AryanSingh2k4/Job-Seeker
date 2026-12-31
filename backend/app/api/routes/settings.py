@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
@@ -20,7 +21,11 @@ from app.schemas.settings import (
 from app.secrets import set_secret
 from app.system_settings import (
     DEFAULT_SETTINGS,
+)
+from app.system_settings import (
     load_settings as _load_settings,
+)
+from app.system_settings import (
     save_settings as _save_settings,
 )
 
@@ -68,20 +73,20 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)) -> S
             raise AppException(
                 code="validation_error",
                 message="mode must be 'assisted' or 'autonomous'",
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         if mode == "autonomous":
             raise AppException(
                 code="validation_error",
                 message="Autonomous submission is coming soon and is currently disabled.",
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         data["mode"] = "assisted"
     if payload.autonomous_opt_in:
         raise AppException(
             code="validation_error",
             message="Autonomous submission is coming soon and is currently disabled.",
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     data["mode"] = "assisted"
     data["autonomous_opt_in"] = False
@@ -97,27 +102,27 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)) -> S
         else:
             data["linkedin_opt_in"] = False
     if payload.daily_caps is not None:
-        data["daily_caps"] = payload.daily_caps.model_dump(by_alias=True)
+        data["daily_caps"].update(payload.daily_caps.model_dump(by_alias=True, exclude_unset=True))
     if payload.working_hours is not None:
-        hours = payload.working_hours.model_dump()
+        hours = {**data["working_hours"], **payload.working_hours.model_dump(exclude_unset=True)}
         hhmm = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
         if not hhmm.match(str(hours.get("start", ""))) or not hhmm.match(str(hours.get("end", ""))):
             raise AppException(
                 code="validation_error",
                 message="working_hours.start/end must be HH:MM",
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         if hours["start"] >= hours["end"]:
             raise AppException(
                 code="validation_error",
                 message="working_hours.end must be after working_hours.start",
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         if any(int(d) not in range(7) for d in hours.get("days", [])):
             raise AppException(
                 code="validation_error",
                 message="working_hours.days must contain weekday numbers 0-6",
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         data["working_hours"] = hours
     if payload.company_cooldown_days is not None:
@@ -130,13 +135,13 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)) -> S
         data["native_schedule"] = payload.native_schedule
     if payload.llm is not None:
         existing_llm = dict(data.get("llm", {}))
-        existing_llm.update(payload.llm.model_dump(exclude_unset=True))
+        existing_llm.update(payload.llm.model_dump(exclude_unset=True, exclude={"spend_this_month_usd"}))
         llm = LLMSettings(**existing_llm)
         if not llm.provider.strip() or not llm.model.strip() or not llm.model_strong.strip():
             raise AppException(
                 code="validation_error",
                 message="LLM provider and model names cannot be empty",
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         llm_data = llm.model_dump()
         # Spend metadata is owned by the LLM router, not the settings form.
@@ -151,8 +156,8 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)) -> S
         ):
             raise AppException(
                 code="validation_error",
-                message="inter_application_cooldown_min must be [min, max] seconds",
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                message="inter_application_cooldown_min must be [min, max] minutes",
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         data["inter_application_cooldown_min"] = cooldown
 
@@ -187,7 +192,7 @@ def set_llm_key(payload: LLMKeyRequest) -> dict:
         raise AppException(
             code="validation_error",
             message="API key cannot be empty",
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     set_secret("LLM_API_KEY", payload.api_key.strip())
     return {"status": "ok"}

@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
-from typing import Any, Dict, List
+from datetime import datetime, timedelta, timezone
+from typing import List
+
 from app.crawler.models import RawJobPosting
 
 logger = logging.getLogger(__name__)
 
 # Circuit breaker state
 _ERROR_COUNT = 0
-_CIRCUIT_OPEN_UNTIL: Optional[datetime] = None
+_CIRCUIT_OPEN_UNTIL: datetime | None = None
 
 
 class JobSpyWorker:
@@ -29,7 +30,7 @@ class JobSpyWorker:
         _ERROR_COUNT += 1
         if _ERROR_COUNT >= 3:
             logger.warning("JobSpy circuit breaker tripped. Pausing for 24h.")
-            _CIRCUIT_OPEN_UNTIL = datetime.now(timezone.utc).replace(day=datetime.now(timezone.utc).day + 1)
+            _CIRCUIT_OPEN_UNTIL = datetime.now(timezone.utc) + timedelta(hours=24)
 
     @staticmethod
     def record_success() -> None:

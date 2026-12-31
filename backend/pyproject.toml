@@ -32,3 +32,6 @@ dev = [
   "pyinstaller>=6.10",
   "pytest-cov>=7.1.0",
 ]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
