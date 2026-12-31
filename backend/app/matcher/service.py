@@ -114,9 +114,13 @@ async def score_job(db: Session, job: Job, force: bool = True) -> dict[str, Any]
         )
 
     parsed = await extract_job_profile(job.description_clean)
-    breakdown = compute_match_score(parsed, candidate_profile)
+    # Extraction can await an external service while the desktop updates the job.
+    db.refresh(job)
+    if not force and (job.status not in SCORE_QUEUE_STATUSES or job.job_metadata.get("worker_scored")):
+        return _job_score_summary(job)
+    breakdown = compute_match_score(parsed, _load_candidate_profile(db))
 
-    if job.status not in PROTECTED_STATUSES:
+    if job.status not in PROTECTED_STATUSES and not job.job_metadata.get("manual_skip"):
         if not breakdown.hard_gate.passed or breakdown.final < SCORE_THRESHOLD:
             job.status = "skipped"
         else:
@@ -131,6 +135,7 @@ async def score_job(db: Session, job: Job, force: bool = True) -> dict[str, Any]
         {
             "worker_scored": True,
             "score_source": "worker",
+            "degraded": breakdown.degraded,
             "score_components": breakdown.components.model_dump(),
             "hard_gate": breakdown.hard_gate.model_dump(),
             "matched_skills": list(breakdown.matched_skills),
@@ -185,11 +190,10 @@ async def process_score_queue(db: Session, batch_size: int = 5) -> int:
             await score_job(db, job, force=False)
             processed += 1
         except Exception as exc:
+            db.rollback()
             logger.error("Error scoring job %s: %s", job.id, exc)
-            try:
-                db.rollback()
-            except Exception:
-                pass
+            if job.status not in SCORE_QUEUE_STATUSES:
+                continue
             # Poison-pill guard: after 3 failed attempts, retire the job so it
             # cannot starve the queue forever.
             meta = dict(job.job_metadata or {})
@@ -204,6 +208,7 @@ async def process_score_queue(db: Session, batch_size: int = 5) -> int:
                     "Job %s retired after %d scoring attempts", job.id, attempts
                 )
             job.job_metadata = meta
+            db.commit()
 
     db.commit()
     return processed
@@ -218,6 +223,10 @@ def invalidate_worker_scores(db: Session) -> int:
     jobs = (
         db.query(Job)
         .filter(Job.status.in_(RESCORE_STATUSES))
+        .filter((Job.status != "skipped") | (
+            (func.json_extract(Job.job_metadata, "$.worker_scored") == 1)
+            & (func.coalesce(func.json_extract(Job.job_metadata, "$.manual_skip"), 0) == 0)
+        ))
         .all()
     )
     for job in jobs:

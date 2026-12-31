@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Set
 
 from app.matcher.factcheck import fact_check_resume
 from app.schemas.job import ParsedJobProfile
@@ -83,6 +83,18 @@ def tailor_resume(
             "bullets": [b.raw_text for b in top_bullets],
         })
 
+    projects = []
+    for project in profile.projects:
+        bullets = [b for b in project.bullets if b.verified][:3]
+        selected_bullet_ids.extend(b.id for b in bullets)
+        selected_bullet_texts.extend(b.raw_text for b in bullets)
+        projects.append({
+            "name": project.name,
+            "description": project.description,
+            "technologies": project.technologies,
+            "bullets": [b.raw_text for b in bullets],
+        })
+
     # 2. Fact-check selected bullets
     passed, reasons = fact_check_resume(selected_bullet_texts, master_bullets)
 
@@ -118,15 +130,7 @@ def tailor_resume(
             }
             for e in profile.education
         ],
-        projects=[
-            {
-                "name": p.name,
-                "description": p.description,
-                "technologies": p.technologies,
-                "bullets": [b.raw_text for b in p.bullets if b.verified][:3],
-            }
-            for p in profile.projects
-        ],
+        projects=projects,
         selected_bullet_ids=selected_bullet_ids,
         fact_check_status="PASSED" if passed else "FAILED",
         fact_check_reasons=reasons,

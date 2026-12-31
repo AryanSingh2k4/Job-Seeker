@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
-import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
 from pypdf import PdfReader
 
 from app.config import get_settings
@@ -20,11 +21,11 @@ logger = logging.getLogger(__name__)
 def to_typst_code(data: TailoredResumeData, template_name: str = "ats_classic.typ") -> str:
     """Serialize tailored resume data into Typst syntax."""
     def _esc(val: str) -> str:
-        return val.replace('"', '\\"').replace("\n", " ")
+        return val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
 
     lines = [
         f'#import "{template_name}": resume',
-        f'#resume(',
+        '#resume(',
         f'  name: "{_esc(data.full_name)}",',
         f'  phone: "{_esc(data.phone)}",',
         f'  email: "{_esc(data.email)}",',
@@ -66,8 +67,8 @@ def to_typst_code(data: TailoredResumeData, template_name: str = "ats_classic.ty
         lines.append(f'      institution: "{_esc(edu["institution"])}",')
         lines.append(f'      degree: "{_esc(edu["degree"])}",')
         lines.append(f'      field_of_study: "{_esc(edu["field_of_study"])}",')
-        lines.append(f'      start_date: "{edu.get("start_date", edu.get("start_year", ""))}",')
-        lines.append(f'      end_date: "{edu.get("end_date") or edu.get("end_year") or "Present"}",')
+        lines.append(f'      start_date: "{_esc(str(edu.get("start_date") or edu.get("start_year") or ""))}",')
+        lines.append(f'      end_date: "{_esc(str(edu.get("end_date") or edu.get("end_year") or "Present"))}",')
         lines.append("    ),")
     lines.append("  ),")
 
@@ -131,8 +132,9 @@ def verify_ats_round_trip(pdf_path: Path, expected_bullets: list[str]) -> bool:
     reader = PdfReader(str(pdf_path))
     full_text = " ".join([page.extract_text() for page in reader.pages])
 
+    full_text = " ".join(full_text.split())
     for b in expected_bullets:
-        b_clean = " ".join(b.split()[:8])
+        b_clean = " ".join(b.split())
         if b_clean not in full_text:
             logger.warning("ATS round-trip missing bullet text: %s", b_clean)
             return False
@@ -146,7 +148,7 @@ def render_and_verify_resume(data: TailoredResumeData, output_pdf_path: Path) ->
     compile_typst(typst_code, output_pdf_path)
 
     all_bullets = []
-    for exp in data.experiences:
+    for exp in [*data.experiences, *data.projects]:
         all_bullets.extend(exp.get("bullets", []))
 
     if not verify_ats_round_trip(output_pdf_path, all_bullets):
@@ -157,3 +159,10 @@ def render_and_verify_resume(data: TailoredResumeData, output_pdf_path: Path) ->
         )
 
     return output_pdf_path
+
+def render_cover_letter(body: str, path: Path) -> None:
+    """Use literal text nodes to keep all applicant and company text out of markup."""
+    lines = ["#set page(paper: \"us-letter\", margin: 1in)", "#set text(size: 11pt)"]
+    for paragraph in body.split("\n\n"):
+        lines.extend(["#text(" + json.dumps(paragraph, ensure_ascii=False) + ")", "#parbreak()", "#v(0.6em)"])
+    compile_typst("\n".join(lines), path)

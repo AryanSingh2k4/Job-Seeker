@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import List
+
 from app.llm.prompts import PROMPT_JD_EXTRACTION
 from app.llm.router import TaskKind, complete
 from app.schemas.job import ParsedJobProfile
@@ -21,6 +22,13 @@ YEARS_PATTERN = re.compile(r"(\d+)\+?\s*years?(?:\s+of)?(?:\s+experience)?", re.
 SENIORITY_PATTERN = re.compile(r"\b(intern|internship|junior|entry|mid|senior|staff|principal|lead)\b", re.IGNORECASE)
 VISA_NO_PATTERN = re.compile(r"\b(no visa sponsorship|not eligible for sponsorship|us citizen only|citizenship required)\b", re.IGNORECASE)
 VISA_YES_PATTERN = re.compile(r"\b(visa sponsorship (?:available|provided|supported)|open to sponsorship)\b", re.IGNORECASE)
+
+
+def extract_skills(text: str) -> List[str]:
+    return [
+        skill for skill in COMMON_TECH_SKILLS
+        if re.search(r"(?<!\w)" + re.escape(skill) + r"(?!\w)", text, re.IGNORECASE)
+    ]
 
 
 async def extract_job_profile(description_clean: str) -> ParsedJobProfile:
@@ -53,10 +61,7 @@ async def extract_job_profile(description_clean: str) -> ParsedJobProfile:
         seniority = s_match.group(1).lower()
 
     # Extract skills
-    found_skills: List[str] = []
-    for skill in COMMON_TECH_SKILLS:
-        if re.search(r"\b" + re.escape(skill) + r"\b", description_clean, re.IGNORECASE):
-            found_skills.append(skill)
+    found_skills = extract_skills(description_clean)
 
     # Visa
     visa_stmt = "unknown"
@@ -70,12 +75,12 @@ async def extract_job_profile(description_clean: str) -> ParsedJobProfile:
         min_years_experience=min_years,
         required_hard_skills=found_skills[:8],
         preferred_hard_skills=found_skills[8:12],
-        soft_skills=["Communication", "Collaboration"],
+        soft_skills=[],
         core_responsibilities=[],
         domain_keywords=[],
-        education_minimum="Bachelor's Degree",
+        education_minimum=None,
         work_location_type="remote" if "remote" in text_lower else "unknown",
-        allowed_locations=["US"],
+        allowed_locations=[],
         visa_sponsorship_statement=visa_stmt,
         salary_range=None,
         summary_mission=description_clean[:300] if description_clean else None,
