@@ -14,7 +14,7 @@ from typing import Any
 from playwright.async_api import BrowserContext, Page, Playwright, async_playwright
 
 from app.config import get_settings
-from app.schemas.health import BrowserHealth
+from app.schemas.settings import BrowserStatusResponse
 
 logger = logging.getLogger(__name__)
 
@@ -40,10 +40,10 @@ class BrowserRuntimeManager:
     def is_running(self) -> bool:
         return self._is_running and self._context is not None
 
-    async def get_status(self) -> BrowserHealth:
+    async def get_status(self) -> BrowserStatusResponse:
         """Probe browser status and logged-in platforms."""
         settings = get_settings()
-        profile_path = str(settings.data_dir / "browser_profile")
+        profile_path = str(settings.browser_profile)
         logged_in: dict[str, bool] = {"linkedin": False, "greenhouse": False, "lever": False, "workday": False}
 
         if self.is_running and self._context:
@@ -62,12 +62,17 @@ class BrowserRuntimeManager:
             except Exception as e:
                 logger.warning("Failed to probe browser cookies: %s", e)
 
-        return BrowserHealth(
-            status="RUNNING" if self.is_running else "STOPPED",
+        return BrowserStatusResponse(
+            running=self.is_running,
+            executable=os.getenv("AUTOJOB_BROWSER_EXECUTABLE"),
             profile_path=profile_path,
-            active_pages=len(self._context.pages) if self._context else 0,
-            logged_in_platforms=logged_in,
+            logged_in=logged_in,
         )
+
+    def _on_close(self, context: BrowserContext) -> None:
+        if self._context is context:
+            self._is_running = False
+            self._context = None
 
     async def get_or_launch_context(self, headless_override: bool | None = None) -> BrowserContext:
         """Get active browser context or launch persistent context."""
@@ -76,7 +81,7 @@ class BrowserRuntimeManager:
                 return self._context
 
             settings = get_settings()
-            profile_dir = settings.data_dir / "browser_profile"
+            profile_dir = settings.browser_profile
             profile_dir.mkdir(parents=True, exist_ok=True)
 
             headless = headless_override
@@ -89,7 +94,8 @@ class BrowserRuntimeManager:
                 else:
                     headless = getattr(settings, "browser_headless", False)
 
-            self._playwright = await async_playwright().start()
+            if self._playwright is None:
+                self._playwright = await async_playwright().start()
             launch_args = [
                 "--no-first-run",
                 "--no-default-browser-check",
@@ -110,6 +116,7 @@ class BrowserRuntimeManager:
                         args=launch_args,
                         **extra,
                     )
+                    self._context.on("close", self._on_close)
                     self._is_running = True
                     channel = extra.get("channel", "bundled-chromium")
                     logger.info(

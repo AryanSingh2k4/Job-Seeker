@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from typing import List
+
 import httpx
 
 from app.crawler.models import RawJobPosting
@@ -34,12 +35,12 @@ async def fetch_lever_jobs(company_slug: str, company_name: str, client: httpx.A
 
         for j in jobs:
             job_id = str(j.get("id"))
-            title = j.get("text", "").strip()
+            title = (j.get("text") or "").strip()
             if not title:
                 continue
 
-            categories = j.get("categories", {})
-            location_name = categories.get("location", "Unknown")
+            categories = j.get("categories") or {}
+            location_name = categories.get("location") or "Unknown"
             commitment = categories.get("commitment", "full-time")
 
             workplace = "unknown"
@@ -60,12 +61,11 @@ async def fetch_lever_jobs(company_slug: str, company_name: str, client: httpx.A
                 except Exception:
                     pass
 
-            desc_parts = [j.get("description", "")]
-            for lst in j.get("lists", []):
+            desc_parts = [j.get("description") or j.get("descriptionPlain") or ""]
+            for lst in j.get("lists") or []:
                 desc_parts.append(f"<h3>{lst.get('text', '')}</h3>")
-                desc_parts.append(lst.get("content", ""))
-            if j.get("additional"):
-                desc_parts.append(j.get("additional", ""))
+                desc_parts.append(lst.get("content") or "")
+            desc_parts.append(j.get("additional") or j.get("additionalPlain") or "")
             full_raw = "\n".join(desc_parts)
 
             app_url = j.get("hostedUrl") or j.get("applyUrl") or f"https://jobs.lever.co/{company_slug}/{job_id}"

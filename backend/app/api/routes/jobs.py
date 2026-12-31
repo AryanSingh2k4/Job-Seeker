@@ -42,7 +42,10 @@ def _map_to_list_item(job: Job) -> JobListItem:
     if job.salary_info:
         try:
             sal_dict = json.loads(job.salary_info) if isinstance(job.salary_info, str) else job.salary_info
-            sal = SalaryInfo(**sal_dict)
+            if isinstance(sal_dict, dict):
+                sal_dict.setdefault("min_amount", sal_dict.get("min"))
+                sal_dict.setdefault("max_amount", sal_dict.get("max"))
+                sal = SalaryInfo(**sal_dict)
         except Exception:
             pass
 

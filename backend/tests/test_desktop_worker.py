@@ -322,3 +322,83 @@ def test_partial_settings_keep_limits_and_desktop_ownership(db, monkeypatch):
         lambda: {"crawl": "running", "match": "idle", "apply": "idle"},
     )
     assert health.get_health(db).scheduler.crawl == "idle"
+
+
+@pytest.mark.asyncio
+async def test_browser_status_launch_manual_close_and_relaunch(monkeypatch, tmp_path):
+    from app.api.routes import browser
+    from app.applier.runtime import BrowserRuntimeManager
+    from app.config import get_settings
+
+    manager = BrowserRuntimeManager()
+    monkeypatch.setattr(browser, "get_browser_manager", lambda: manager)
+    monkeypatch.setattr(get_settings(), "browser_profile", tmp_path / "test-profile")
+    monkeypatch.setenv("AUTOJOB_HEADLESS", "1")
+    initial = await browser.get_browser_status()
+    assert (
+        not initial.running and Path(initial.profile_path) == tmp_path / "test-profile"
+    )
+    try:
+        assert (await browser.launch_browser()).running
+        context = await manager.get_or_launch_context()
+        await context.close()
+        assert not (await browser.get_browser_status()).running
+        assert (await browser.launch_browser()).running
+    finally:
+        assert not (await browser.close_browser()).running
+
+
+@pytest.mark.asyncio
+async def test_board_payloads_tolerate_missing_fields_and_keep_requirements():
+    import httpx
+
+    from app.crawler.pipeline.sanitize import sanitize_job_description
+
+    def respond(request):
+        assert request.method == "GET"
+        if "ashbyhq" in request.url.host:
+            data = {
+                "jobs": [
+                    {"id": "1", "title": "Hidden", "isListed": False},
+                    {
+                        "id": "2",
+                        "title": "Hybrid",
+                        "location": "Toronto",
+                        "workplaceType": "Hybrid",
+                        "employmentType": None,
+                    },
+                ]
+            }
+        elif "greenhouse" in request.url.host:
+            data = {
+                "jobs": [
+                    {"title": None},
+                    {
+                        "id": "3",
+                        "title": "Analyst",
+                        "offices": None,
+                        "location": None,
+                        "content": "&lt;b&gt;SQL&lt;/b&gt;",
+                    },
+                ]
+            }
+        else:
+            data = [
+                {
+                    "text": "Developer",
+                    "id": "4",
+                    "categories": None,
+                    "lists": None,
+                    "descriptionPlain": "Rust",
+                    "additionalPlain": "No visa sponsorship",
+                }
+            ]
+        return httpx.Response(200, json=data)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        ashby = await service.fetch_ashby_jobs("company", "Company", client)
+        assert [j.workplace_type for j in ashby] == ["hybrid"]
+        greenhouse = await service.fetch_greenhouse_jobs("company", "Company", client)
+        assert sanitize_job_description(greenhouse[0].description_raw) == "SQL"
+        lever = await service.fetch_lever_jobs("company", "Company", client)
+        assert lever[0].description_raw == "Rust\nNo visa sponsorship"

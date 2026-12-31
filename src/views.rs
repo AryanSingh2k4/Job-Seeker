@@ -924,7 +924,7 @@ fn detail(db: &Connection, id: &str, review: bool) -> Result<Markup> {
                                 small{"Fact check · " (fact)}
                             }
                             div.artifact-actions {
-                                (file_button("resume", "View resume", id, "btn btn-outline.btn-sm"))
+                                (file_button("resume", "View resume", id, "btn btn-outline btn-sm"))
                                 (ui::chip("PDF", "neutral"))
                             }
                         }
@@ -934,7 +934,7 @@ fn detail(db: &Connection, id: &str, review: bool) -> Result<Markup> {
                                     strong{"Cover letter"}
                                     small{"Generated for this role"}
                                 }
-                                (file_button("letter", "View letter", id, "btn btn-outline.btn-sm"))
+                                (file_button("letter", "View letter", id, "btn btn-outline btn-sm"))
                             }
                         }
                         @let _ = resume_pdf;
@@ -947,7 +947,7 @@ fn detail(db: &Connection, id: &str, review: bool) -> Result<Markup> {
                             span.icon-badge{(ui::icon("package", "icon"))}
                             div {
                                 strong{"No tailored artifacts yet"}
-                                p{"Approve or tailor this job with the worker to generate a resume and cover letter."}
+                                p{"Choose Tailor resume with the worker connected to generate both documents."}
                             }
                         }
                     }

@@ -1,7 +1,7 @@
 """Ashby Board API crawler source (§6.1).
 
 Queries public Ashby posting endpoint:
-POST https://api.ashbyhq.com/posting-api/job-board/{company}
+GET https://api.ashbyhq.com/posting-api/job-board/{company}
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from typing import List
+
 import httpx
 
 from app.crawler.models import RawJobPosting
@@ -25,7 +26,7 @@ async def fetch_ashby_jobs(company_slug: str, company_name: str, client: httpx.A
 
     postings: List[RawJobPosting] = []
     try:
-        resp = await client.post(url, json={})
+        resp = await client.get(url)
         if resp.status_code == 404:
             logger.info("Ashby board not found for %s (%s)", company_name, company_slug)
             return []
@@ -34,16 +35,21 @@ async def fetch_ashby_jobs(company_slug: str, company_name: str, client: httpx.A
         jobs = data.get("jobs", [])
 
         for j in jobs:
+            if j.get("isListed") is False:
+                continue
             job_id = str(j.get("id"))
-            title = j.get("title", "").strip()
+            title = (j.get("title") or "").strip()
             if not title:
                 continue
 
-            location_name = j.get("location", "Unknown")
-            is_remote = j.get("isRemote", False)
-            workplace = "remote" if is_remote else "unknown"
-            if not is_remote and location_name and location_name.lower() != "unknown":
-                workplace = "onsite"
+            location_name = j.get("location") or "Unknown"
+            mode = f"{location_name} {j.get('workplaceType') or ''}".lower()
+            if "hybrid" in mode:
+                workplace = "hybrid"
+            elif j.get("isRemote") or "remote" in mode:
+                workplace = "remote"
+            else:
+                workplace = "unknown" if location_name == "Unknown" else "onsite"
 
             published_at = j.get("publishedAt")
             posted_dt = None
@@ -63,7 +69,7 @@ async def fetch_ashby_jobs(company_slug: str, company_name: str, client: httpx.A
                     "min": comp.get("minValue"),
                     "max": comp.get("maxValue"),
                     "currency": comp.get("currencyCode", "USD"),
-                    "interval": comp.get("period", "yearly").lower(),
+                    "interval": (comp.get("period") or "yearly").lower(),
                 }
 
             postings.append(
@@ -77,7 +83,7 @@ async def fetch_ashby_jobs(company_slug: str, company_name: str, client: httpx.A
                     description_raw=j.get("descriptionHtml") or j.get("descriptionPlain") or "",
                     application_url=app_url,
                     workplace_type=workplace,
-                    employment_type=j.get("employmentType", "FullTime").lower(),
+                    employment_type=(j.get("employmentType") or "FullTime").lower(),
                     salary_raw=salary_raw,
                     date_posted=posted_dt,
                     metadata={
