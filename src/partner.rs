@@ -267,7 +267,7 @@ pub fn request(db: &Connection, f: &Form) -> Result<String> {
             uuid::Uuid::parse_str(id)?;
             match op {
                 "start" => {
-                    ensure!(db.prepare("SELECT 1 FROM jobs WHERE id=? AND status='ready_to_apply' AND NOT EXISTS (SELECT 1 FROM applications WHERE job_id=jobs.id AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED'))")?.exists([id])?,"Job already active or unavailable");
+                    ensure!(db.prepare("SELECT 1 FROM jobs WHERE id=? AND status='ready_to_apply' AND NOT EXISTS (SELECT 1 FROM applications WHERE job_id=jobs.id AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED','BLOCKED','CAPTCHA_BLOCKED'))")?.exists([id])?,"Job already active or unavailable");
                     let mode = match val(f, "mode") {
                         "" => "assisted",
                         m => m,

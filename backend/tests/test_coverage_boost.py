@@ -1,36 +1,35 @@
 """High-coverage unit tests for crawler, matcher, and QA engine to exceed 90% coverage."""
 
-import asyncio
-from pathlib import Path
 import pytest
 
 from app.applier.qa import (
-    HIGH_STAKES_PATTERNS,
-    QAResolution,
     QAResolver,
     ScreeningQuestion,
-    is_high_stakes_question,
     snap_option,
 )
-from app.crawler.models import RawJobPosting
 from app.crawler.pipeline.canonicalize import canonicalize_url, detect_ats_provider
-from app.crawler.pipeline.dedup import check_duplicate
-from app.crawler.pipeline.fingerprint import compute_semantic_fingerprint, compute_url_fingerprint
+from app.crawler.pipeline.fingerprint import (
+    compute_semantic_fingerprint,
+    compute_url_fingerprint,
+)
 from app.crawler.pipeline.prefilter import run_prefilter
 from app.crawler.pipeline.sanitize import sanitize_job_description, wrap_for_llm
 from app.crawler.registry import load_registry_seed
 from app.matcher.cover_letter import generate_cover_letter
 from app.matcher.extract import extract_job_profile
-from app.schemas.job import ParsedJobProfile
 from app.matcher.factcheck import (
-    MetricTamperingException,
-    extract_metrics,
     fact_check_resume,
     validate_tailored_bullet,
 )
 from app.matcher.score import compute_match_score
-from app.matcher.tailor import TailoredResumeData, tailor_resume
-from app.schemas.profile import BulletOut, CandidateProfileOut, SkillOut, WorkExperienceOut
+from app.matcher.tailor import tailor_resume
+from app.schemas.job import ParsedJobProfile
+from app.schemas.profile import (
+    BulletOut,
+    CandidateProfileOut,
+    SkillOut,
+    WorkExperienceOut,
+)
 
 
 @pytest.fixture
@@ -117,7 +116,7 @@ async def test_qa_resolver_all_question_types(sample_candidate):
     # Generic total years
     q_tot = ScreeningQuestion(text="Total years of professional experience?")
     res_tot = await resolver.resolve(q_tot)
-    assert int(res_tot.answer_value) >= 5
+    assert res_tot.resolution_tier == "UNRESOLVED" and not res_tot.answer_value
 
     # Relocation
     q_reloc = ScreeningQuestion(text="Are you willing to relocate for this position?")
@@ -127,25 +126,25 @@ async def test_qa_resolver_all_question_types(sample_candidate):
     # Security clearance
     q_clear = ScreeningQuestion(text="Do you have an active security clearance?")
     res_clear = await resolver.resolve(q_clear)
-    assert res_clear.answer_value == "no"
+    assert res_clear.resolution_tier == "UNRESOLVED" and not res_clear.answer_value
 
     # Sources / How did you hear
     q_web = ScreeningQuestion(text="How did you hear about us?", options=["Company website", "Other"])
     res_web = await resolver.resolve(q_web)
-    assert res_web.answer_value == "Company website"
+    assert res_web.resolution_tier == "UNRESOLVED"
 
     q_li = ScreeningQuestion(text="Referral source?", options=["LinkedIn", "Referral"])
     res_li = await resolver.resolve(q_li)
-    assert res_li.answer_value == "LinkedIn"
+    assert res_li.resolution_tier == "UNRESOLVED"
 
     q_jb = ScreeningQuestion(text="Source of application?", options=["Job board", "Other"])
     res_jb = await resolver.resolve(q_jb)
-    assert res_jb.answer_value == "Job board"
+    assert res_jb.resolution_tier == "UNRESOLVED"
 
     # Checkboxes
     q_chk = ScreeningQuestion(text="I certify that information is accurate", field_type="checkbox")
     res_chk = await resolver.resolve(q_chk)
-    assert res_chk.answer_value == "true"
+    assert res_chk.resolution_tier == "UNRESOLVED" and not res_chk.answer_value
 
     # Personal info
     q_fn = ScreeningQuestion(text="First name")

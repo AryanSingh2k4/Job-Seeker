@@ -439,13 +439,17 @@ fn ingest(
         let (title, url, loc, desc) = match p {
             "lever" => (
                 &j["text"],
-                &j["hostedUrl"],
+                j.get("hostedUrl")
+                    .filter(|url| url.is_string())
+                    .unwrap_or(&j["applyUrl"]),
                 &j["categories"]["location"],
                 &j["descriptionPlain"],
             ),
             "ashby" => (
                 &j["title"],
-                &j["jobUrl"],
+                j.get("jobUrl")
+                    .filter(|url| url.is_string())
+                    .unwrap_or(&j["applyUrl"]),
                 &j["location"],
                 &j["descriptionPlain"],
             ),
@@ -477,14 +481,35 @@ fn ingest(
         } else {
             "onsite"
         };
-        let raw = desc.as_str().unwrap_or("");
-        let clean = if p == "greenhouse" {
-            TAGS.replace_all(&html_escape::decode_html_entities(raw), " ")
+        let mut raw = desc.as_str().unwrap_or("").to_string();
+        if p == "lever" {
+            if raw.is_empty() {
+                raw = j["description"].as_str().unwrap_or("").to_string();
+            }
+            if let Some(lists) = j["lists"].as_array() {
+                for list in lists {
+                    for field in ["text", "content"] {
+                        if let Some(text) = list[field].as_str() {
+                            raw.push('\n');
+                            raw.push_str(text);
+                        }
+                    }
+                }
+            }
+            if let Some(extra) = j["additionalPlain"].as_str().or(j["additional"].as_str()) {
+                raw.push('\n');
+                raw.push_str(extra);
+            }
+        } else if p == "ashby" && raw.is_empty() {
+            raw = j["descriptionHtml"].as_str().unwrap_or("").to_string();
+        }
+        let clean = if p == "greenhouse" || raw.contains('<') {
+            TAGS.replace_all(&html_escape::decode_html_entities(&raw), " ")
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
         } else {
-            raw.to_string()
+            raw.clone()
         };
         let (status, score, reasons, reason) =
             evaluate(profile, &keywords, &exclude, title, &clean, workplace);
@@ -652,6 +677,29 @@ mod tests {
         assert_eq!(read("SQL Engineer")?, ("ready_to_apply".into(), None));
         Ok(())
     }
+    #[test]
+    fn lever_requirements_and_apply_url_are_used_for_matching() -> Result<()> {
+        let mut db = db();
+        let data = json!([{
+            "text":"Developer", "applyUrl":"https://jobs.lever.co/acme/123/apply",
+            "descriptionPlain":"Join our team",
+            "lists":[{"text":"Requirements", "content":"<li>Rust</li>"}],
+            "additionalPlain":"No visa sponsorship"
+        }]);
+        let profile = Profile {
+            sponsor: true,
+            ..Default::default()
+        };
+        assert_eq!(ingest(&mut db, "Acme", "lever", &data, &profile)?, 1);
+        let (clean, status): (String, String) =
+            db.query_row("SELECT description_clean,status FROM jobs", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        assert_eq!(clean, "Join our team Requirements Rust No visa sponsorship");
+        assert_eq!(status, "filtered_out");
+        Ok(())
+    }
+
     #[test]
     fn cap_counts_empty_and_failed_requests() -> Result<()> {
         let db = db();

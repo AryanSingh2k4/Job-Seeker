@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import os
+
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
 from app.applier.runtime import get_browser_manager
-from app.config import get_settings
 from app.models.application import Application
 from app.scheduler import scheduler_state
 from app.schemas.health import (
@@ -30,8 +30,6 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health", response_model=HealthResponse)
 def get_health(db: Session = Depends(get_db)) -> HealthResponse:
-    settings = get_settings()
-
     # 1. Database check
     db_ok = True
     try:
@@ -42,6 +40,7 @@ def get_health(db: Session = Depends(get_db)) -> HealthResponse:
     # 2. Count today's applications for caps
     linkedin_used = 0
     ats_used = 0
+    stored = {}
     caps = {"linkedin": 25, "ats": 40}
     if db_ok:
         try:
@@ -82,6 +81,10 @@ def get_health(db: Session = Depends(get_db)) -> HealthResponse:
     )
     browser_running = get_browser_manager().is_running
     states = scheduler_state()
+    # A sleeping worker loop yields to the desktop. Reporting it as running
+    # would cause both schedulers to wait for the other to discover jobs.
+    if stored.get("native_schedule"):
+        states["crawl"] = "idle"
 
     return HealthResponse(
         status="ok" if db_ok else "degraded",

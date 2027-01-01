@@ -6,6 +6,7 @@ Follows the exact shapes defined in docs/BACKEND_IMPLEMENTATION_SPEC.md §7.5 & 
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
+
 from pydantic import BaseModel, Field
 
 
@@ -27,7 +28,7 @@ class LLMSettings(BaseModel):
     provider: str = "openai"
     model: str = "gpt-4o-mini"
     model_strong: str = "gpt-4o"
-    monthly_budget_usd: float = 30.0
+    monthly_budget_usd: float = Field(30.0, ge=0, le=10_000, allow_inf_nan=False)
     spend_this_month_usd: float = 0.0
 
 

@@ -6,9 +6,11 @@ GET https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true
 
 from __future__ import annotations
 
+import html
 import logging
 from datetime import datetime
 from typing import List
+
 import httpx
 
 from app.crawler.models import RawJobPosting
@@ -35,12 +37,12 @@ async def fetch_greenhouse_jobs(board_token: str, company_name: str, client: htt
 
         for j in jobs:
             job_id = str(j.get("id"))
-            title = j.get("title", "").strip()
+            title = (j.get("title") or "").strip()
             if not title:
                 continue
 
-            location_obj = j.get("location", {})
-            location_name = location_obj.get("name", "Unknown") if isinstance(location_obj, dict) else str(location_obj)
+            location_obj = j.get("location") or {}
+            location_name = (location_obj.get("name") or "Unknown") if isinstance(location_obj, dict) else str(location_obj)
 
             workplace = "unknown"
             loc_lower = location_name.lower()
@@ -69,14 +71,14 @@ async def fetch_greenhouse_jobs(board_token: str, company_name: str, client: htt
                     title=title,
                     company=company_name,
                     location=location_name,
-                    description_raw=j.get("content", ""),
+                    description_raw=html.unescape(j.get("content") or ""),
                     application_url=app_url,
                     workplace_type=workplace,
                     employment_type="full-time",
                     date_posted=posted_dt,
                     metadata={
-                        "departments": [d.get("name") for d in j.get("departments", []) if isinstance(d, dict)],
-                        "offices": [o.get("name") for o in j.get("offices", []) if isinstance(o, dict)],
+                        "departments": [d.get("name") for d in (j.get("departments") or []) if isinstance(d, dict)],
+                        "offices": [o.get("name") for o in (j.get("offices") or []) if isinstance(o, dict)],
                     },
                 )
             )

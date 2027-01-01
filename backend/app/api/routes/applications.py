@@ -2,24 +2,28 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
+
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 from fastapi.responses import FileResponse
-from sqlalchemy import desc
+from sqlalchemy import desc, func, insert, literal, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import PaginationParams, get_db
 from app.applier.engine import (
     ApplicationEngine,
-    approve_application as set_approval,
     request_cancellation,
+)
+from app.applier.engine import (
+    approve_application as set_approval,
 )
 from app.errors import AppException
 from app.models.application import Application, AuditLog, QAAnswerAudit
-from app.models.job import Job
+from app.models.job import Job, available_job
 from app.schemas.application import (
     ApplicationActionResponse,
     ApplicationDetail,
@@ -68,7 +72,7 @@ def list_applications(
     if status_filter:
         query = query.filter(Application.status == status_filter)
     if platform:
-        query = query.filter(Application.platform == platform.upper())
+        query = query.filter(func.upper(Application.platform) == platform.upper())
 
     query = query.order_by(desc(Application.started_at))
     total = query.count()
@@ -89,7 +93,6 @@ def list_applications(
 
 @router.get("/stats", response_model=ApplicationStats)
 def get_application_stats(db: Session = Depends(get_db)) -> ApplicationStats:
-    from sqlalchemy import func
     total = db.query(func.count(Application.id)).scalar() or 0
     submitted = db.query(func.count(Application.id)).filter(Application.status.in_(["SUBMITTED", "APPLIED"])).scalar() or 0
     failed = db.query(func.count(Application.id)).filter(Application.status == "FAILED").scalar() or 0
@@ -130,7 +133,7 @@ def export_applications_csv(db: Session = Depends(get_db)) -> Response:
 
     for a in apps:
         job = jobs.get(a.job_id)
-        writer.writerow([
+        fields = [
             a.id,
             a.job_id,
             job.company if job else "",
@@ -144,6 +147,10 @@ def export_applications_csv(db: Session = Depends(get_db)) -> Response:
             a.confirmation_receipt or "",
             a.failure_stage or "",
             a.failure_reason or "",
+        ]
+        writer.writerow([
+            "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@"))
+            else value for value in fields
         ])
 
     csv_data = output.getvalue()
@@ -212,9 +219,7 @@ def get_application(id: str, db: Session = Depends(get_db)) -> ApplicationDetail
 def get_application_screenshot(id: str, db: Session = Depends(get_db)) -> Response:
     app = db.query(Application).filter(Application.id == id).first()
     if not app or not app.screenshot_path or not os.path.isfile(app.screenshot_path):
-        # 1x1 transparent png
-        transparent_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
-        return Response(content=transparent_png, media_type="image/png")
+        raise AppException("screenshot_not_found", "No screenshot available", 404)
 
     return FileResponse(app.screenshot_path, media_type="image/png")
 
@@ -234,7 +239,7 @@ def start_application(
             status_code=status.HTTP_404_NOT_FOUND,
         )
 
-    apply_url = (job.application_url or job.job_url or "").lower()
+    apply_url = (job.application_url or job.source_url or "").lower()
     platform = "LINKEDIN" if "linkedin.com" in apply_url else (
         job.ats_provider.upper() if job.ats_provider else "GREENHOUSE"
     )
@@ -242,24 +247,20 @@ def start_application(
     # assisted review and stops for explicit human approval.
     submission_mode = "ASSISTED_REVIEW"
 
-    # Never promote an explicit assisted request because saved preferences changed.
-    if requested_mode == "assisted":
-        submission_mode = "ASSISTED_REVIEW"
-    elif requested_mode == "autonomous":
-        if submission_mode != "AUTONOMOUS" or (job.match_score or 0) < 95:
-            raise AppException(code="MODE_CHANGED", message="Autonomous mode unavailable. Refresh the job.", status_code=409)
-    elif requested_mode is not None:
-        raise AppException(code="INVALID_MODE", message="Invalid submission mode", status_code=400)
+    if requested_mode == "autonomous":
+        raise AppException("MODE_CHANGED", "Autonomous mode unavailable. Refresh the job.", 409)
+    if requested_mode not in (None, "assisted"):
+        raise AppException("INVALID_MODE", "Invalid submission mode", 400)
 
     app_id = str(uuid.uuid4())
-    app = Application(
-        id=app_id,
-        job_id=job_id,
-        platform=platform,
-        submission_mode=submission_mode,
-        status="QUEUED",
-    )
-    db.add(app)
+    # Check and reserve in a single SQLite statement, including across worker processes.
+    result = db.execute(insert(Application).from_select(
+        ["id", "job_id", "platform", "submission_mode", "status"],
+        select(literal(app_id), Job.id, literal(platform), literal(submission_mode), literal("QUEUED"))
+        .where(Job.id == job_id, Job.status == "ready_to_apply", available_job()),
+    ))
+    if not result.rowcount:
+        raise AppException("INVALID_STATE", "Shortlist the job and check for existing applications", 409)
     db.commit()
 
     async def _run() -> None:
@@ -267,7 +268,7 @@ def start_application(
         try:
             await engine.execute_application(app_id)
         except Exception:
-            pass
+            logging.getLogger(__name__).exception("Could not start application %s", app_id)
         finally:
             engine.close()
 

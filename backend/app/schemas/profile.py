@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class SkillBase(BaseModel):
@@ -80,7 +81,8 @@ class EducationBase(BaseModel):
     field_of_study: str
     start_date: str  # YYYY or YYYY-MM (matches education table columns)
     end_date: Optional[str] = None
-    gpa: Optional[float] = None
+    gpa: float | str | None = None
+    relevant_coursework: List[str] = Field(default_factory=list)
     honors: List[str] = Field(default_factory=list)
 
 
@@ -96,8 +98,9 @@ class EducationOut(EducationBase):
 
 class ProjectBase(BaseModel):
     name: str
-    description: str
-    url: Optional[str] = None
+    description: str = Field(validation_alias=AliasChoices("description", "role"))
+    url: Optional[str] = Field(None, validation_alias=AliasChoices("url", "repo_url"))
+    live_url: Optional[str] = None
     technologies: List[str] = Field(default_factory=list)
     start_date: Optional[str] = None
     end_date: Optional[str] = None
@@ -120,7 +123,7 @@ class CertificationBase(BaseModel):
     issue_date: str
     expiration_date: Optional[str] = None
     credential_id: Optional[str] = None
-    credential_url: Optional[str] = None
+    credential_url: Optional[str] = Field(None, validation_alias=AliasChoices("credential_url", "verification_url"))
 
 
 class CertificationIn(CertificationBase):
@@ -134,6 +137,7 @@ class CertificationOut(CertificationBase):
 
 
 class QAKnowledgeItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
     id: Optional[str] = None
     category: str
     question_canonical: str
@@ -155,8 +159,8 @@ class CandidateProfileIn(BaseModel):
     linkedin_url: Optional[str] = None
     github_url: Optional[str] = None
     portfolio_url: Optional[str] = None
-    citizenship: List[str] = Field(default_factory=lambda: ["US"])
-    work_authorization: str = "US Citizen"
+    citizenship: List[str] = Field(default_factory=list)
+    work_authorization: str = ""
     requires_sponsorship: bool = False
     requires_future_sponsorship: bool = False
     target_salary_min: Optional[int] = None
@@ -204,7 +208,18 @@ class CandidateProfileOut(BaseModel):
     education: List[EducationOut] = Field(default_factory=list)
     projects: List[ProjectOut] = Field(default_factory=list)
     certifications: List[CertificationOut] = Field(default_factory=list)
-    qa: List[QAKnowledgeItem] = Field(default_factory=list)
+    qa: List[QAKnowledgeItem] = Field(default_factory=list, validation_alias=AliasChoices("qa", "qa_knowledge_base"))
+
+
+    @property
+    def first_name(self) -> str:
+        parts = self.full_name.split()
+        return parts[0] if parts else ""
+
+    @property
+    def last_name(self) -> str:
+        parts = self.full_name.split()
+        return parts[-1] if len(parts) > 1 else ""
 
 
 class ResumeImportDraftOut(BaseModel):

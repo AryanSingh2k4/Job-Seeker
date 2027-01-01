@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -91,16 +92,22 @@ async def _await_or_cancel(awaitable: Any, cancel_event: asyncio.Event) -> Any:
                 pass
 
 
-def get_approval_event(application_id: str) -> asyncio.Event:
-    if application_id not in _APPROVAL_EVENTS:
-        _APPROVAL_EVENTS[application_id] = asyncio.Event()
-    return _APPROVAL_EVENTS[application_id]
+class ReviewEvent(asyncio.Event):
+    """Publish the review state only when the adapter actually waits for approval."""
+
+    def __init__(self, on_pause: Callable[[], Awaitable[None]]) -> None:
+        super().__init__()
+        self.on_pause = on_pause
+
+    async def wait(self) -> bool:
+        await self.on_pause()
+        return await super().wait()
 
 
 def approve_application(application_id: str) -> bool:
     """Approve a paused application review run."""
     ev = _APPROVAL_EVENTS.get(application_id)
-    if ev:
+    if ev and not ev.is_set():
         ev.set()
         return True
     return False
@@ -161,7 +168,7 @@ class ApplicationEngine:
         """Atomically enforce caps, cooldown, working hours, and platform opt-ins."""
         cfg = self._settings()
         is_linkedin = "LINKEDIN" in (platform or "").upper() or "linkedin.com" in (
-            job.application_url or job.job_url or ""
+            job.application_url or job.source_url or ""
         ).lower()
 
         # 1. Working hours check
@@ -267,15 +274,13 @@ class ApplicationEngine:
         if not job:
             raise AppException(code="JOB_NOT_FOUND", message="Job not found", status_code=404)
 
-        # Load profile
-        profile_db = self.db.query(CandidateProfile).first()
-        if not profile_db:
-            raise AppException(code="PROFILE_NOT_CONFIGURED", message="Candidate profile not configured", status_code=400)
-        profile_out = CandidateProfileOut.model_validate(profile_db)
-
         # Enforce safety gates. A gate refusal fails the queued row instead of
         # leaving it in the queue for the scheduler to retry forever.
         try:
+            profile_db = self.db.query(CandidateProfile).first()
+            if not profile_db:
+                raise AppException("PROFILE_NOT_CONFIGURED", "Candidate profile not configured", 400)
+            profile_out = CandidateProfileOut.model_validate(profile_db)
             self.check_safety_gates(
                 job,
                 app_record.platform,
@@ -290,6 +295,12 @@ class ApplicationEngine:
             self.db.commit()
             raise
 
+        claimed = self.db.query(Application).filter_by(id=application_id, status="QUEUED").update(
+            {Application.status: "STARTING"}
+        )
+        if not claimed:
+            self.db.rollback()
+            raise AppException("INVALID_STATE", "Application already started or cancelled", 409)
         cancel_event = asyncio.Event()
         _CANCEL_EVENTS[application_id] = cancel_event
         current_task = asyncio.current_task()
@@ -311,10 +322,9 @@ class ApplicationEngine:
 
         browser_manager = get_browser_manager()
         page = None
-        hitl_task: asyncio.Task[Any] | None = None
         try:
             page = await _await_or_cancel(browser_manager.new_page(), cancel_event)
-            app_url = job.application_url or job.job_url or "http://localhost:8000/mock_ats/index.html"
+            app_url = job.application_url or job.source_url
             logger.info("ApplicationEngine: Navigating to %s", app_url)
             await _await_or_cancel(page.goto(app_url, timeout=30000), cancel_event)
 
@@ -352,8 +362,9 @@ class ApplicationEngine:
             for tr in sorted(
                 job.tailored_resumes, key=lambda t: t.created_at or datetime.min, reverse=True
             ):
-                latest_resume = tr
-                break
+                if tr.fact_check_status == "PASSED" and tr.candidate_id == profile_out.id:
+                    latest_resume = tr
+                    break
             if latest_resume is not None and latest_resume.resume_pdf_path:
                 candidate_path = Path(latest_resume.resume_pdf_path)
                 if not candidate_path.is_absolute():
@@ -363,8 +374,6 @@ class ApplicationEngine:
                     logger.info("Application %s: using tailored resume %s", app_record.id, candidate_path)
             if latest_resume is not None:
                 cover_letter_text = latest_resume.cover_letter_text
-
-            approval_event = get_approval_event(app_record.id)
 
             def on_qa(qa_data: dict[str, Any]) -> None:
                 asyncio.create_task(
@@ -379,37 +388,27 @@ class ApplicationEngine:
                 )
 
             async def notify_hitl_pause() -> None:
-                try:
-                    for _ in range(120):
-                        await asyncio.sleep(0.5)
-                        if cancel_event.is_set():
-                            return
-                        if await page.locator("#step-review, .review-step, [data-test='step-review'], [data-testid='review-step']").count() > 0:
-                            if app_record.status == "AUTOFILLING":
-                                app_record.status = "PAUSED_FOR_REVIEW"
-                                self.db.commit()
-                            await telemetry_hub.broadcast({
-                                "event": "APPLICATION_STATUS_CHANGED",
-                                "application_id": app_record.id,
-                                "job_id": job.id,
-                                "status": "PAUSED_FOR_REVIEW",
-                                "stage": "REVIEW_STEP",
-                            })
-                            await telemetry_hub.broadcast({
-                                "event": "HITL_REVIEW_REQUIRED",
-                                "application_id": app_record.id,
-                                "job_id": job.id,
-                                "company": job.company,
-                                "title": job.title,
-                            })
-                            break
-                except asyncio.CancelledError:
-                    return
-                except Exception as exc:
-                    logger.debug("HITL review watcher stopped: %s", exc)
+                if cancel_event.is_set():
+                    raise ApplicationCancelled()
+                app_record.status = "PAUSED_FOR_REVIEW"
+                _APPROVAL_EVENTS[application_id] = approval_event
+                self.db.commit()
+                await telemetry_hub.broadcast({
+                    "event": "APPLICATION_STATUS_CHANGED",
+                    "application_id": application_id,
+                    "job_id": job.id,
+                    "status": "PAUSED_FOR_REVIEW",
+                    "stage": "REVIEW_STEP",
+                })
+                await telemetry_hub.broadcast({
+                    "event": "HITL_REVIEW_REQUIRED",
+                    "application_id": application_id,
+                    "job_id": job.id,
+                    "company": job.company,
+                    "title": job.title,
+                })
 
-            hitl_task = asyncio.create_task(notify_hitl_pause())
-
+            approval_event = ReviewEvent(notify_hitl_pause)
             result = await _await_or_cancel(
                 adapter.fill_and_submit(
                     page=page,
@@ -447,7 +446,7 @@ class ApplicationEngine:
             duration = int((end_time - start_time).total_seconds())
 
             app_record.status = result.status
-            app_record.completed_at = end_time if result.status in ("SUBMITTED", "FAILED", "DISCARDED") else None
+            app_record.completed_at = end_time if result.status != "PAUSED_FOR_REVIEW" else None
             app_record.duration_seconds = duration
             app_record.confirmation_receipt = result.confirmation_receipt
             app_record.screenshot_path = result.screenshot_path
@@ -456,6 +455,8 @@ class ApplicationEngine:
 
             if result.status == "SUBMITTED":
                 job.status = "applied"
+            elif result.status in {"DISCARDED", "BLOCKED", "CAPTCHA_BLOCKED"}:
+                job.status = "ready_to_apply"
             elif result.status == "FAILED":
                 job.status = "failed"
 
@@ -524,12 +525,6 @@ class ApplicationEngine:
                 failure_reason=str(e),
             )
         finally:
-            if hitl_task is not None:
-                hitl_task.cancel()
-                try:
-                    await hitl_task
-                except (asyncio.CancelledError, Exception):
-                    pass
             if page:
                 try:
                     await page.close()

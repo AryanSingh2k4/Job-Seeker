@@ -355,11 +355,11 @@ fn dashboard(db: &Connection, f: &Form, profile: &Profile) -> Result<Markup> {
     let cap_li = s["daily_caps"]["linkedin"].as_i64().unwrap_or(0);
     let used_li = count(
         db,
-        "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND lower(platform) LIKE '%linkedin%'",
+        "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED','BLOCKED','CAPTCHA_BLOCKED') AND lower(platform) LIKE '%linkedin%'",
     )?;
     let used_total = count(
         db,
-        "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
+        "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED','BLOCKED','CAPTCHA_BLOCKED')",
     )?;
     let used_ats = (used_total - used_li).max(0);
     let recent = store::jobs(
@@ -618,7 +618,7 @@ fn jobs(db: &Connection, f: &Form, review: bool) -> Result<Markup> {
             @if !review {
                 select.field.filter-select name="status" aria-label="Job stage" {
                     option value=""{"All stages"}
-                    @for s in ["discovered", "filtered_out", "score_queued", "scored", "ready_to_apply", "skipped", "archived", "applied", "tailoring", "applying"] {
+                    @for s in ["discovered", "filtered_out", "score_queued", "scored", "ready_to_apply", "skipped", "archived", "applied", "tailoring", "applying", "failed"] {
                         option value=(s) selected[filter.status == s]{(s.replace('_', " "))}
                     }
                 }
@@ -924,7 +924,7 @@ fn detail(db: &Connection, id: &str, review: bool) -> Result<Markup> {
                                 small{"Fact check · " (fact)}
                             }
                             div.artifact-actions {
-                                (file_button("resume", "View resume", id, "btn btn-outline.btn-sm"))
+                                (file_button("resume", "View resume", id, "btn btn-outline btn-sm"))
                                 (ui::chip("PDF", "neutral"))
                             }
                         }
@@ -934,7 +934,7 @@ fn detail(db: &Connection, id: &str, review: bool) -> Result<Markup> {
                                     strong{"Cover letter"}
                                     small{"Generated for this role"}
                                 }
-                                (file_button("letter", "View letter", id, "btn btn-outline.btn-sm"))
+                                (file_button("letter", "View letter", id, "btn btn-outline btn-sm"))
                             }
                         }
                         @let _ = resume_pdf;
@@ -947,7 +947,7 @@ fn detail(db: &Connection, id: &str, review: bool) -> Result<Markup> {
                             span.icon-badge{(ui::icon("package", "icon"))}
                             div {
                                 strong{"No tailored artifacts yet"}
-                                p{"Approve or tailor this job with the worker to generate a resume and cover letter."}
+                                p{"Choose Tailor resume with the worker connected to generate both documents."}
                             }
                         }
                     }

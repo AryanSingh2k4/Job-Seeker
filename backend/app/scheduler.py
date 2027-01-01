@@ -7,8 +7,6 @@ import logging
 import os
 from typing import List
 
-from sqlalchemy import func
-
 from app.db import SessionLocal
 
 logger = logging.getLogger(__name__)
@@ -44,19 +42,9 @@ def _native_schedule_enabled(db) -> bool:
 
 
 def _companies_crawled_today(db) -> int:
-    """Distinct companies with jobs discovered since local midnight."""
-    from app.models.job import Job
-    try:
-        rows = (
-            db.query(Job.company)
-            .filter(func.date(Job.date_discovered, "localtime") == func.date("now", "localtime"))
-            .distinct()
-            .all()
-        )
-        return len({r[0] for r in rows})
-    except Exception as exc:
-        logger.warning("daily company count failed: %s", exc)
-        return 0
+    from app.crawler.service import companies_crawled_today
+
+    return companies_crawled_today(db)
 
 
 async def crawl_loop(db_session_factory) -> None:
@@ -80,9 +68,9 @@ async def crawl_loop(db_session_factory) -> None:
                     else:
                         result = await run_crawler_sweep(db, company_limit=remaining)
                         logger.info(
-                            "sweep done: new=%s dup=%s filtered=%s (companies used %d/%d)",
-                            result.get("sweepId"), result.get("new_jobs"),
-                            result.get("filtered"), min(remaining, daily_cap), daily_cap,
+                            "sweep %s done, new=%s dup=%s filtered=%s (companies used %d/%d)",
+                            result.get("sweepId"), result.get("new_jobs"), result.get("duplicate"),
+                            result.get("filtered"), crawled_today + result.get("visited", 0), daily_cap,
                         )
             finally:
                 db.close()

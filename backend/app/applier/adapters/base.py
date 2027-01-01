@@ -28,6 +28,12 @@ class BaseAdapter(ABC):
 
     platform_name: str = "GENERIC"
 
+    @staticmethod
+    async def wait_for_review(approval_event: asyncio.Event | None) -> None:
+        if approval_event is None:
+            raise RuntimeError("Assisted review requires a live approval session.")
+        await approval_event.wait()
+
     @abstractmethod
     def can_handle(self, url: str, html: str = "") -> bool:
         """Check whether this adapter matches the target application URL or DOM."""

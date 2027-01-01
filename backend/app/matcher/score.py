@@ -1,13 +1,18 @@
 """Composite match scoring engine for JobSeeker (§6.2).
 
-Formula:
-  Score = GateMultiplier * (0.35*S_req + 0.15*S_pref + 0.20*S_vec + 0.20*S_llm + 0.10*S_exp) * 100
+Normalize the available skill and experience weights. No model confidence is assumed.
 """
 
 from __future__ import annotations
 
 from typing import List, Set
-from app.schemas.job import HardGateDetail, ParsedJobProfile, ScoreBreakdown, ScoreComponents
+
+from app.schemas.job import (
+    HardGateDetail,
+    ParsedJobProfile,
+    ScoreBreakdown,
+    ScoreComponents,
+)
 from app.schemas.profile import CandidateProfileOut
 
 
@@ -31,7 +36,10 @@ def compute_match_score(parsed_job: ParsedJobProfile, profile: CandidateProfileO
             candidate_skills.add(a.strip().lower())
         total_candidate_years = max(total_candidate_years, s.years_of_experience)
 
-    for exp in profile.work_experiences:
+    keywords = profile.target_preferences.get("resume_keywords", [])
+    if isinstance(keywords, list):
+        candidate_skills.update(k.strip().lower() for k in keywords if isinstance(k, str))
+    for exp in [*profile.work_experiences, *profile.projects]:
         for tech in exp.technologies:
             candidate_skills.add(tech.strip().lower())
 
@@ -45,7 +53,7 @@ def compute_match_score(parsed_job: ParsedJobProfile, profile: CandidateProfileO
         gate_reasons.append("visa_sponsorship_not_supported")
 
     # Seniority gap gate
-    if parsed_job.min_years_experience and parsed_job.min_years_experience >= (total_candidate_years + 3.0):
+    if total_candidate_years and parsed_job.min_years_experience and parsed_job.min_years_experience >= (total_candidate_years + 3.0):
         gate_passed = False
         gate_reasons.append(f"seniority_gap ({parsed_job.min_years_experience}y req vs {total_candidate_years}y cand)")
 
@@ -61,28 +69,24 @@ def compute_match_score(parsed_job: ParsedJobProfile, profile: CandidateProfileO
     matched_pref = [s for s in pref_skills if s.strip().lower() in candidate_skills]
     s_pref = len(matched_pref) / len(pref_skills) if pref_skills else 1.0
 
-    # S_exp
-    job_years = parsed_job.min_years_experience or 2.0
-    diff = abs(job_years - total_candidate_years)
-    s_exp = max(0.0, min(1.0, 1.0 - (diff / max(job_years, 1.0))))
-
-    # S_vec (synthesize from skill overlap density)
-    overlap_count = len(matched_skills) + len(matched_pref)
+    # A missing duration is unknown. Exceeding a minimum is not a penalty.
+    job_years = parsed_job.min_years_experience
+    has_experience = bool(job_years and total_candidate_years)
+    s_exp = min(1.0, total_candidate_years / job_years) if has_experience else 0.0
     total_skills = len(req_skills) + len(pref_skills)
-    s_vec = min(1.0, max(0.4, (overlap_count / max(total_skills, 1))))
-
-    # S_llm
-    s_llm = 0.85
-
-    # Composite score
-    gate_mult = 1.0 if gate_passed else 0.0
-    composite = gate_mult * (
-        0.35 * s_req +
-        0.15 * s_pref +
-        0.20 * s_vec +
-        0.20 * s_llm +
-        0.10 * s_exp
-    )
+    s_vec = (len(matched_skills) + len(matched_pref)) / max(total_skills, 1)
+    weights = []
+    if req_skills:
+        weights.append((0.35, s_req))
+    if pref_skills:
+        weights.append((0.15, s_pref))
+    if total_skills:
+        weights.append((0.20, s_vec))
+    if has_experience:
+        weights.append((0.10, s_exp))
+    composite = 0.0
+    if gate_passed and weights:
+        composite = sum(w * score for w, score in weights) / sum(w for w, _ in weights)
     final_score = round(composite * 100.0, 1)
 
     return ScoreBreakdown(
@@ -92,10 +96,10 @@ def compute_match_score(parsed_job: ParsedJobProfile, profile: CandidateProfileO
             s_req=round(s_req, 2),
             s_pref=round(s_pref, 2),
             s_vec=round(s_vec, 2),
-            s_llm=round(s_llm, 2),
+            s_llm=0.0,
             s_exp=round(s_exp, 2),
         ),
         matched_skills=matched_skills,
         missing_skills=missing_skills,
-        degraded=False,
+        degraded=True,
     )

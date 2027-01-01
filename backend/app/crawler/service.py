@@ -6,7 +6,9 @@ import json
 import logging
 import uuid
 from typing import Any, Dict, List, Optional
+
 import httpx
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.crawler.models import RawJobPosting
@@ -33,9 +35,43 @@ from app.ws.telemetry import hub
 logger = logging.getLogger(__name__)
 
 
-async def run_crawler_sweep(db: Session, requested_sources: Optional[List[str]] = None, company_limit: Optional[int] = None) -> Dict[str, Any]:
+def _ensure_visits(db: Session) -> None:
+    # Same table and local calendar day as the Rust scheduler.
+    db.execute(text("""
+        CREATE TABLE IF NOT EXISTS native_visits (
+            day TEXT, company TEXT COLLATE NOCASE, PRIMARY KEY(day, company)
+        )
+    """))
+
+
+def companies_crawled_today(db: Session) -> int:
+    _ensure_visits(db)
+    return db.scalar(text("""
+        SELECT count(*) FROM native_visits WHERE day=date('now','localtime')
+    """))
+
+
+def _reserve(db: Session, company: str, daily_cap: int) -> bool:
+    result = db.execute(text("""
+        INSERT OR IGNORE INTO native_visits(day, company)
+        SELECT date('now','localtime'), :company
+        WHERE (SELECT count(*) FROM native_visits WHERE day=date('now','localtime')) < :cap
+    """), {"company": company, "cap": daily_cap})
+    db.commit()  # Never hold the write lock during network I/O.
+    return result.rowcount == 1
+
+
+async def run_crawler_sweep(
+    db: Session,
+    requested_sources: Optional[List[str]] = None,
+    company_limit: Optional[int] = None,
+    *,
+    sweep_id: str | None = None,
+) -> Dict[str, Any]:
     """Execute job discovery sweep across configured company ATS boards."""
-    sweep_id = str(uuid.uuid4())
+    from app.scheduler import _load_crawl_settings
+
+    sweep_id = sweep_id or str(uuid.uuid4())
     logger.info("Starting crawler sweep %s", sweep_id)
 
     profile_row = db.query(CandidateProfile).first()
@@ -48,45 +84,44 @@ async def run_crawler_sweep(db: Session, requested_sources: Optional[List[str]] 
         }
 
     companies = get_active_companies(db)
-    if company_limit is not None and company_limit >= 0:
-        companies = companies[:company_limit]
+    _, daily_cap = _load_crawl_settings(db)
+    _ensure_visits(db)
+    last = dict(db.execute(text(
+        "SELECT lower(company), max(day) FROM native_visits GROUP BY lower(company)"
+    )).all())
+    companies.sort(key=lambda c: last.get(c["company"].lower(), ""))
+    visited = 0
     raw_postings: List[RawJobPosting] = []
 
     async with httpx.AsyncClient(timeout=20.0) as client:
         for c in companies:
             cname = c.get("company", "")
-            gh_token = c.get("greenhouse_token")
-            lever_slug = c.get("lever")
-            ashby_slug = c.get("ashby")
-
-            # Greenhouse
-            if gh_token and (not requested_sources or "greenhouse" in requested_sources):
+            if company_limit is not None and visited >= company_limit:
+                break
+            boards = [
+                (provider, c.get(key), fetch)
+                for provider, key, fetch in (
+                    ("greenhouse", "greenhouse_token", fetch_greenhouse_jobs),
+                    ("lever", "lever", fetch_lever_jobs),
+                    ("ashby", "ashby", fetch_ashby_jobs),
+                )
+                if c.get(key) and (not requested_sources or provider in requested_sources)
+                and provider in c.get("providers", [provider])
+            ]
+            if not boards or not _reserve(db, cname, daily_cap):
+                continue
+            visited += 1
+            for provider, token, fetch in boards:
                 try:
-                    jobs = await fetch_greenhouse_jobs(gh_token, cname, client)
-                    raw_postings.extend(jobs)
+                    raw_postings.extend(await fetch(token, cname, client))
                 except Exception as exc:
-                    logger.error("Greenhouse error for %s: %s", cname, exc)
-
-            # Lever
-            if lever_slug and (not requested_sources or "lever" in requested_sources):
-                try:
-                    jobs = await fetch_lever_jobs(lever_slug, cname, client)
-                    raw_postings.extend(jobs)
-                except Exception as exc:
-                    logger.error("Lever error for %s: %s", cname, exc)
-
-            # Ashby
-            if ashby_slug and (not requested_sources or "ashby" in requested_sources):
-                try:
-                    jobs = await fetch_ashby_jobs(ashby_slug, cname, client)
-                    raw_postings.extend(jobs)
-                except Exception as exc:
-                    logger.error("Ashby error for %s: %s", cname, exc)
+                    logger.error("%s error for %s: %s", provider, cname, exc)
 
     new_jobs_count = 0
     duplicate_count = 0
     filtered_count = 0
 
+    pending = set()
     for raw in raw_postings:
         canonical = canonicalize_url(raw.application_url or raw.source_url)
         ats_provider = detect_ats_provider(canonical) or raw.source
@@ -95,8 +130,7 @@ async def run_crawler_sweep(db: Session, requested_sources: Optional[List[str]] 
         url_fp = compute_url_fingerprint(canonical)
         sem_fp = compute_semantic_fingerprint(raw.company, raw.title, raw.workplace_type)
 
-        is_dup, existing_id, existing_job = check_duplicate(db, url_fp, sem_fp)
-        if is_dup:
+        if url_fp in pending or check_duplicate(db, url_fp, sem_fp)[0]:
             duplicate_count += 1
             continue
 
@@ -143,12 +177,14 @@ async def run_crawler_sweep(db: Session, requested_sources: Optional[List[str]] 
                 "semantic_fingerprint": sem_fp,
             },
         )
+        pending.add(url_fp)
         db.add(job_entry)
 
     db.commit()
 
     sweep_result = {
         "sweepId": sweep_id,
+        "visited": visited,
         "new_jobs": new_jobs_count,
         "duplicate": duplicate_count,
         "filtered": filtered_count,

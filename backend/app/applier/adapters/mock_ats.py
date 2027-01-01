@@ -160,7 +160,7 @@ class MockATSAdapter(BaseAdapter):
             })
             if on_qa_answered:
                 on_qa_answered(qa_records[-1])
-            await human_type(page.locator("#years_python"), res_py.answer_value or "5", fast_mode=fast_mode)
+            await human_type(page.locator("#years_python"), res_py.answer_value, fast_mode=fast_mode)
 
             # 4. Willing to relocate (radio)
             q_reloc = ScreeningQuestion(
@@ -201,10 +201,10 @@ class MockATSAdapter(BaseAdapter):
             })
             if on_qa_answered:
                 on_qa_answered(qa_records[-1])
-            await page.select_option("#hear_about_us", res_hear.answer_value)
+            await page.select_option("#hear_about_us", res_hear.answer_value or "Other")
 
             # 6. Project story (textarea)
-            project_story = "Designed and scaled high-performance asynchronous distributed microservices."
+            project_story = profile.summary_baseline
             await human_type(page.locator("#project_story"), project_story, fast_mode=fast_mode)
 
             # 7. Consent checkbox
@@ -229,11 +229,7 @@ class MockATSAdapter(BaseAdapter):
             await page.wait_for_selector("#step-review", state="visible", timeout=10000)
 
             # If in Assisted Mode, PAUSE for user review / approval
-            if submission_mode == "ASSISTED_REVIEW" and approval_event is not None:
-                logger.info("MockATS: Assisted Mode active. Pausing for human review...")
-                # Caller will transition state to PAUSED_FOR_REVIEW and emit WS event
-                await approval_event.wait()
-                logger.info("MockATS: Human review approved! Resuming submission...")
+            await self.wait_for_review(approval_event)
 
             # Check certify checkbox
             await page.locator("#certify").check()

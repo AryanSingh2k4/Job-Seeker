@@ -613,6 +613,15 @@ mod tests {
         let protected_status: String =
             db.query_row("SELECT status FROM jobs WHERE id='j2'", [], |r| r.get(0))?;
         assert_eq!(protected_status, "ready_to_apply");
+        mutate(
+            &path,
+            "job",
+            &form(&[("id", "j2"), ("old", "ready_to_apply"), ("new", "skipped")]),
+        )?;
+        store::invalidate_worker_scores(&db)?;
+        let skipped: String =
+            db.query_row("SELECT status FROM jobs WHERE id='j2'", [], |r| r.get(0))?;
+        assert_eq!(skipped, "skipped");
         Ok(())
     }
     #[test]

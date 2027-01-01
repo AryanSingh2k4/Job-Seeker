@@ -2,7 +2,7 @@
 
 Optional Python worker for **JobSeeker**. The desktop app is Rust + Tauri 2; this worker is retained only for features where Python is essential:
 
-- Matching and résumé tailoring (LLM extraction/scoring, selection-only tailoring, fact-checking, Typst PDFs, cover letters)
+- Matching and résumé tailoring (optional LLM extraction and local scoring, selection-only tailoring, fact-checking, Typst PDFs, cover letters)
 - LLM routing and key handling
 - Playwright visible browser automation (form filling, Q&A resolution, CAPTCHA handoff)
 - JobSpy aggregator lane
@@ -117,3 +117,12 @@ Tests run offline against recorded and synthetic fixtures:
 - `test_m4_applier.py` — high-stakes Q&A gates and Playwright Mock ATS E2E
 - `test_m5_advanced_applier.py` — LinkedIn opt-in enforcement and CAPTCHA detection
 - `test_m6_stats_and_export.py` — stats analytics and CSV export
+
+
+## Data and review behavior
+
+- The desktop and worker share daily board reservations in SQLite. A board visit counts even if no new jobs are returned. The desktop owns scheduled discovery while `native_schedule` is enabled.
+- `POST /api/v1/profile/import-resume` accepts a text-based PDF or UTF-8 text up to 5 MB. Review the suggested contact fields and recognized skills. Send the draft ID, `accepted.skill_ids` and any contact corrections in `edits` to `/api/v1/profile/import-resume/confirm`. New profiles require name, email, phone, city, state, country and work authorization. Existing contact details only change through explicit edits. Add employment history, dates and verified bullets separately.
+- Profile updates preserve omitted record lists. An explicit empty list clears that section. Project `description` maps to the desktop role field and `url` maps to the repository URL.
+- The matcher uses available skill overlap and experience data. The breakdown marks this estimate as degraded because it has no independent model judgment. A desktop keyword score has no advanced breakdown. Manual skips remain skipped on profile changes.
+- Start assisted runs from the shortlist. Review unanswered questions and consent fields in the visible browser before approving. Missing documents and screenshots return HTTP 404.

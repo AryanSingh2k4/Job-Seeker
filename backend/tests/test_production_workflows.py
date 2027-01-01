@@ -9,11 +9,14 @@ from typing import Any
 
 import pytest
 from playwright.async_api import async_playwright
+from starlette.background import BackgroundTasks
 
 from app.api.routes.applications import (
     abort_application,
-    approve_application as approve_route,
     start_application,
+)
+from app.api.routes.applications import (
+    approve_application as approve_route,
 )
 from app.applier import engine as engine_module
 from app.applier.adapters.base import ApplicationSubmissionResult
@@ -26,7 +29,6 @@ from app.models.candidate import CandidateProfile
 from app.models.job import Job
 from app.models.settings import AppSetting
 from app.system_settings import DEFAULT_SETTINGS, save_settings
-from starlette.background import BackgroundTasks
 
 
 def _clear_settings(db) -> None:
@@ -265,10 +267,9 @@ async def test_engine_approval_only_marks_submitted_with_receipt(workflow_contex
     task = asyncio.create_task(engine.execute_application(app.id))
     await asyncio.wait_for(started.wait(), timeout=3)
 
-    # Simulate the HITL watcher observing the review step.
+    # No review DOM selector is present. The adapter itself signals readiness.
     db.refresh(app)
-    app.status = "PAUSED_FOR_REVIEW"
-    db.commit()
+    assert app.status == "PAUSED_FOR_REVIEW"
     response = await approve_route(app.id, db=db)
     assert response.status == "RESUMING"
     result = await asyncio.wait_for(task, timeout=5)
